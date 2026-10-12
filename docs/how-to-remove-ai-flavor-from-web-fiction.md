@@ -22,7 +22,7 @@
 
 ## 7 个 Gate
 
-检测报告按 Gate 归类，处理策略按等级决定跑哪些 Gate：
+Gate 是内部的处理分类，处理策略按等级决定跑哪些 Gate；给作者的报告只用白话写问题类型，不出现 Gate 字母：
 
 | Gate | 类型 | 例子 |
 |---|---|---|
@@ -43,11 +43,11 @@
 ## 流程
 
 1. **确定性预检。** 输入是文件时，先跑 `node scripts/check-ai-patterns.js --check --fail-on=blocking <文件>`，只报告不修改。blocking 类别只限确定性的句式和标点问题（"不是……而是"对比、破折号、否定排比、预告式收尾等），其他提示按读感判断。
-2. **AI 味扫描报告。** 输出等级、主要问题，和一张"位置 / 类型 / Gate / 原文 / 问题"表。
-3. **三遍法改写**（`references/anti-ai-writing.md`）：
-   - Pass 1 去泛化：禁用词、抽象情绪、工整对仗、解释腔。
-   - Pass 2 去书面化：书面腔用词、句式套路。
-   - Pass 3 回自然感：长短节奏、对话差异化、结尾去升华、补具体感官细节。
+2. **AI 味扫描报告。** 输出等级、主要问题，和一张"位置 / 类型 / 原文 / 问题"表。
+3. **按改写顺序定点改写**（`references/anti-ai-writing.md`），只处理所选 Gate，按下面的先后排：
+   - 先去泛化：禁用词、抽象情绪、工整对仗、解释腔。
+   - 再去书面化：书面腔用词、句式套路。
+   - 最后回自然感：长短节奏、对话差异化、结尾去升华、补具体感官细节。
 4. **改后报告**，标出 `[需复核]` 的位置。
 
 ## 三条保护规则
@@ -66,5 +66,5 @@
 
 - 触发：`/story-deslop`、`/去AI味`，或直接说"这篇太 AI 了"。
 - 预防优于治疗：`story-long-write` 和 `story-short-write` 在写作阶段就加载同一套 anti-ai-writing 规则。
-- 站点上的改稿示例（前后对照）：https://zenstory.ai/oh-story/revise-ai-prose
+- 站点上的改稿示例（前后对照）：https://zenstory.ai/zh/oh-story/revise-ai-prose
 - 仓库地址：https://github.com/zenstory-ai/oh-story-claudecode（原 `worldwonderer/oh-story-claudecode`，旧链接自动跳转）

@@ -28,7 +28,7 @@ The 13 skills in Oh Story, grouped by writing task:
 The parts that make it more than a prompt collection:
 
 - **Deterministic checks.** `story-deslop` runs `node scripts/check-ai-patterns.js` before any rewrite; `story-long-write` refuses to write a chapter whose brief lacks a word target instead of guessing.
-- **Blocking reference gates.** A chapter is written only after the agent has read the brief, the volume outline and the current tracking state and recorded a Constraint Lock (word range, must-happen, must-not-happen, time anchors).
+- **Blocking reference gates.** A chapter is written only after the agent has read the brief, the volume outline and the current tracking state and written down this round's constraints (word range, must-happen, must-not-happen, time anchors).
 - **Layered state on disk.** Settings, outlines, prose and tracking live in separate directories. The tracking state card is a fixed 7-section file capped at 12KB, so chapter 300 loads about as much context as chapter 30.
 - **Per-runtime deployers.** One `/story-setup` writes the right files for whichever agent you use (`.claude/`, `.codex/`, `.opencode/`, `.agents/` and so on).
 - **Cross-runtime packaging.** The repo ships `marketplace.json`, `.claude-plugin`, `.zcode-plugin` and `reasonix-plugin.json`, which is what a multi-host skill pack needs today.
@@ -58,5 +58,6 @@ Most articles about agent skills illustrate them with developer tooling: fronten
 - Repository: https://github.com/zenstory-ai/oh-story-claudecode (formerly `worldwonderer/oh-story-claudecode`; old links redirect)
 - English README: [README_EN.md](../README_EN.md)
 - Site guide for first-time users: https://zenstory.ai/oh-story/agent-skills-for-writers
+- Install to first chapter in Claude Code or Codex, step by step: https://zenstory.ai/oh-story/claude-code-novel-writing
 - Sibling packs by the same org: short drama (`drama-skills`), novel to game (`novel-to-game`), video recap (`video-recap-skills`), DeepSeek harness plugin (`oh-story-dsh`)
 - Continuity mechanism in detail: [keep-ai-novel-consistent-over-100-chapters.md](keep-ai-novel-consistent-over-100-chapters.md)
