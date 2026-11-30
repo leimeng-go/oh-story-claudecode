@@ -20,8 +20,8 @@ DEPLOY_OPENCLAW="$(deploy_file openclaw)"
 DEPLOY_REASONIX="$(deploy_file reasonix)"
 DEPLOY_GENERIC="$(deploy_file generic)"
 SETTINGS_FILE="$SKILL_DIR/references/templates/settings-hooks.json"
-CLAUDE_MERGE="$SKILL_DIR/scripts/merge-claude-settings.py"
-COPY_PATH_SAFETY="$SKILL_DIR/scripts/copy-path-safety.py"
+CLAUDE_MERGE="$SKILL_DIR/scripts/merge-hooks.js"
+COPY_PATH_SAFETY="$SKILL_DIR/scripts/copy-path-safety.js"
 TMP_DIR="$(mktemp -d)"
 CURRENT_AGENTS_VERSION="$(node -e 'process.stdout.write(String(require(process.argv[1]).agents_version))' "$SCRIPT_DIR/current-contract.json")"
 CURRENT_SETUP_VERSION="$(node -e 'process.stdout.write(String(require(process.argv[1]).setup_skill_version))' "$SCRIPT_DIR/current-contract.json")"
@@ -88,18 +88,18 @@ SENTINEL
 
 run_from_nested() {
   local root="$1"
-  local script="$2"
+  local event="$2"
   local nested="$root/nested/a/b"
   mkdir -p "$nested"
-  (cd "$nested" && CLAUDE_PROJECT_DIR="$root" bash "$root/.claude/hooks/$script")
+  (cd "$nested" && CLAUDE_PROJECT_DIR="$root" bash "$root/.claude/hooks/run-story-hook.sh" "$event")
 }
 
 run_from_nested_no_project_dir() {
   local root="$1"
-  local script="$2"
+  local event="$2"
   local nested="$root/nested/a/b"
   mkdir -p "$nested"
-  (cd "$nested" && unset CLAUDE_PROJECT_DIR && bash "$root/.claude/hooks/$script")
+  (cd "$nested" && unset CLAUDE_PROJECT_DIR && bash "$root/.claude/hooks/run-story-hook.sh" "$event")
 }
 
 setup_git_repo() {
@@ -112,7 +112,7 @@ setup_git_repo() {
 run_commit_hook_command() {
   local root="$1"
   local command_text="$2"
-  (cd "$root" && CLAUDE_PROJECT_DIR="$root" STORY_COMMIT_COMMAND="$command_text" bash .claude/hooks/validate-story-commit.sh 2>&1 || true)
+  (cd "$root" && CLAUDE_PROJECT_DIR="$root" STORY_COMMIT_COMMAND="$command_text" bash .claude/hooks/run-story-hook.sh pre-tool-commit-advisory 2>&1 || true)
 }
 
 assert_commit_warns() {
@@ -130,66 +130,58 @@ echo "============================"
 echo "Repo: $REPO_ROOT"
 
 # TS1 — Hook dependency completeness
-assert_file "$HOOKS_DIR/lib/common.sh"
-assert_file "$HOOKS_DIR/lib/sentinel.sh"
-runtime_artifacts="$(find "$HOOKS_DIR" -maxdepth 4 \( -path '*/.omc*' -o -name '.DS_Store' -o -name '*.tmp' -o -name '*.log' \) -print 2>/dev/null || true)"
-[ -z "$runtime_artifacts" ] || fail "hook templates contain runtime artifacts that would be recursively deployed: $runtime_artifacts"
-while IFS= read -r src; do
-  [ -n "$src" ] || continue
-  case "$src" in
-    '$(dirname "$0")/'*)
-      rel="${src#'$(dirname "$0")/'}"
-      assert_file "$HOOKS_DIR/$rel"
-      ;;
-    "\$(dirname \"\$0\")/"*)
-      rel="${src#"\$(dirname \"\$0\")/"}"
-      assert_file "$HOOKS_DIR/$rel"
-      ;;
-  esac
-done < <(grep -RhoE '^source[[:space:]]+"[^"]+"' "$HOOKS_DIR"/*.sh | sed -E 's/^source[[:space:]]+"//;s/"$//' | sort -u)
-# node 共享核 + CLI 桥：正文网/路径抽取/git commit 侦测/连续性的单一实现，被 bash hook 经
-# `node "$(dirname "$0")/story_hook_cli.js"` 调用。大纲阻断判定与 staged markdown warnings 未归核，
-# 仍是各端独立实现（Claude 纯 bash；codex↔core 由 test-prose-net-parity.sh Part C 锁 parity）。
-# 这两条不是 source 依赖，上面的 grep 抓不到，显式断言存在 + 语法有效，否则 hook 静默退化
-# （node 缺失时 hook 自身 exit 0、session-start.sh 会话起点提示一次，此处按开发机有 node 校验）。
+assert_file "$HOOKS_DIR/run-story-hook.sh"
 assert_file "$HOOKS_DIR/story_hook_core.js"
 assert_file "$HOOKS_DIR/story_hook_cli.js"
+runtime_artifacts="$(find "$HOOKS_DIR" -maxdepth 4 \( -path '*/.omc*' -o -name '.DS_Store' -o -name '*.tmp' -o -name '*.log' \) -print 2>/dev/null || true)"
+[ -z "$runtime_artifacts" ] || fail "hook templates contain runtime artifacts that would be recursively deployed: $runtime_artifacts"
+bash -n "$HOOKS_DIR/run-story-hook.sh" || fail "run-story-hook.sh bash syntax invalid"
 if command -v node >/dev/null 2>&1; then
   node --check "$HOOKS_DIR/story_hook_core.js" || fail "story_hook_core.js node syntax invalid"
   node --check "$HOOKS_DIR/story_hook_cli.js" || fail "story_hook_cli.js node syntax invalid"
 fi
-# 这是依赖方向的静态策略，不冒充行为测试：四个 bash hook 必须经 CLI 桥复用共享核，禁止
-# 重新内嵌第五份 Python 实现。运行行为另由 test-prose-net-parity / hook 回归覆盖。
-for hook in check-prose-after-write guard-outline-before-prose validate-story-commit detect-story-gaps; do
-  if grep -q "<<'PY'" "$HOOKS_DIR/$hook.sh"; then
-    fail "$hook.sh must not embed a duplicate Python implementation"
-  fi
-  assert_grep 'story_hook_cli\.js' "$HOOKS_DIR/$hook.sh" "$hook.sh must delegate to story_hook_cli.js"
-done
+assert_grep 'story_hook_cli\.js' "$HOOKS_DIR/run-story-hook.sh" "run-story-hook.sh must delegate to story_hook_cli.js"
 assert_grep '递归复制完整目录树|recursive' "$DEPLOY_CLAUDE" "Claude deploy file must require recursive hook deployment"
-assert_grep 'lib/common\.sh' "$DEPLOY_CLAUDE" "Claude deploy file must mention hooks/lib/common.sh"
-assert_grep 'lib/sentinel\.sh' "$DEPLOY_CLAUDE" "Claude deploy file must mention hooks/lib/sentinel.sh"
+assert_grep 'run-story-hook\.sh' "$DEPLOY_CLAUDE" "Claude deploy file must mention run-story-hook.sh"
+assert_grep 'story_hook_cli\.js' "$DEPLOY_CLAUDE" "Claude deploy file must mention story_hook_cli.js"
 echo "  OK TS1 hook dependency completeness"
 
-# TS1b — SessionStart 部署自检名单必须覆盖所有 hook 脚本（防新增 hook 漏登记，#195 review）。
-# *.js 一并枚举：story_hook_cli.js/story_hook_core.js 是承重共享核，被删时正文兜底/commit 侦测/
-# 连续性检查全部静默退化，同样必须登记进自检名单。
-selfcheck_line="$(grep -E 'for hook in .*; do' "$HOOKS_DIR/session-start.sh" | head -1)"
-[ -n "$selfcheck_line" ] || fail "session-start.sh 缺少 hook 自检 for 循环"
-# 名单里最后一个 hook 后面紧跟的是 `;` 而不是空格（grep 命中行按 pattern 必然以 `; do` 收尾），
-# 直接拿原始行做 *" $base "* 会把「排在最后的、其实已登记」的 hook 误报成漏列。先把分号换成
-# 空格并两端补空格，让首位/末位都能被同一条 case 命中，而不是要求名单保持某种排序。
-selfcheck_tokens=" ${selfcheck_line//;/ } "
-while IFS= read -r hookfile; do
-  base="$(basename "$hookfile")"
-  case "$selfcheck_tokens" in
-    *" $base "*) : ;;
-    # ${base} 必须加花括号：macOS bash 3.2 在 UTF-8 区域会把全角「（」的首字节并进变量名，
-    # set -u 于是抛 base?: unbound variable，真正漏列时反而看不到是哪个 hook。
-    *) fail "session-start.sh 部署自检名单漏列 hook：${base}（新增 hook 须同步加入该名单）" ;;
-  esac
-done < <(find "$HOOKS_DIR" -maxdepth 1 \( -name '*.sh' -o -name '*.js' \) -type f)
-echo "  OK TS1b session-start self-check lists all hook scripts and node cores"
+# TS1b — SessionStart 部署自检名单必须覆盖所有 hook 文件，且 settings-hooks.json 的事件 token
+# 与 run-story-hook.sh / story_hook_cli.js 的白名单逐一对齐。
+python3 - "$HOOKS_DIR" "$SETTINGS_FILE" <<'PY' || fail "Claude hook self-check or event allowlist drifted"
+import json, re, sys
+from pathlib import Path
+
+hooks_dir = Path(sys.argv[1])
+settings = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["hooks"]
+cli_text = (hooks_dir / "story_hook_cli.js").read_text(encoding="utf-8")
+launcher_text = (hooks_dir / "run-story-hook.sh").read_text(encoding="utf-8")
+
+m = re.search(r"const REQUIRED_HOOK_FILES = \[([^\]]+)\]", cli_text)
+assert m, "story_hook_cli.js missing REQUIRED_HOOK_FILES"
+listed = set(re.findall(r'"([^"]+)"', m.group(1)))
+actual = {p.name for p in hooks_dir.iterdir() if p.is_file() and p.suffix in (".sh", ".js")}
+assert listed == actual, f"REQUIRED_HOOK_FILES mismatch: listed={sorted(listed)}, actual={sorted(actual)}"
+
+registered = []
+for blocks in settings.values():
+    for block in blocks:
+        for h in block.get("hooks", []):
+            cmd = h["command"]
+            assert "/.claude/hooks/run-story-hook.sh " in cmd, cmd
+            registered.append(cmd.rsplit(" ", 1)[-1])
+assert len(registered) == len(set(registered)), f"duplicate Claude hook events: {registered}"
+
+case_block = re.search(r'case[ \t]+"\$EVENT"[ \t]+in(.*?)esac', launcher_text, re.S)
+assert case_block, "run-story-hook.sh missing EVENT case allowlist"
+sh_tokens = set()
+for arm in re.findall(r'^[ \t]*([a-z0-9|-]+)\)', case_block.group(1), re.M):
+    sh_tokens.update(arm.split("|"))
+cli_tokens = set(re.findall(r'command === "([a-z0-9-]+)"', cli_text)) - {"analysis-input-guard"}
+assert sh_tokens == set(registered), f"launcher allowlist drift: {sh_tokens} vs {set(registered)}"
+assert cli_tokens == set(registered), f"story_hook_cli allowlist drift: {cli_tokens} vs {set(registered)}"
+PY
+echo "  OK TS1b session-start self-check and event allowlists match all hook files"
 
 # TS2a — 按宿主拆分：入口路由到每个宿主的部署文件，每份文件都有完整的清单/验证/报告提示。
 # 缺一份或入口漏路由，那个宿主的作者就拿不到部署步骤；缺一节就是该宿主的行为被拆丢了。
@@ -233,8 +225,8 @@ assert_file "$SKILL_DIR/references/antigravity/hooks/hooks.json"
 assert_file "$SKILL_DIR/references/antigravity/hooks/story_antigravity_hook.js"
 assert_file "$SKILL_DIR/references/antigravity/hooks/story_hook_core.js"
 assert_file "$SKILL_DIR/scripts/generate-antigravity-agents.mjs"
-assert_file "$SKILL_DIR/scripts/deploy-antigravity-skills.py"
-assert_file "$SKILL_DIR/scripts/merge-antigravity-hooks.py"
+assert_file "$SKILL_DIR/scripts/deploy-antigravity-skills.js"
+assert_file "$SKILL_DIR/scripts/merge-hooks.js"
 # OpenCode shares the same prose-guard core (byte-identity guarded by check-opencode-adapter.sh);
 # it deploys alongside plugin.ts as .opencode/plugins/lib/story_hook_core.js (lib/ subdir so it
 # escapes OpenCode's single-level .opencode/plugins/*.js plugin auto-discovery).
@@ -265,11 +257,12 @@ assert_grep 'target_cli' "$SKILL_FILE" "sentinel target_cli must be documented"
 
 # 部署清单的 Source 相对 skill 包、Target 相对项目根，两个基准目录在 skills-only 端会重合。
 # 任何一行写成裸相同路径，执行方就会把目录复制进自身。
-assert_grep 'copy-path-safety\.py' "$SKILL_FILE" "deployment must invoke the recursive-copy path safety helper"
+assert_grep 'copy-path-safety\.js' "$SKILL_FILE" "deployment must invoke the recursive-copy path safety helper"
 assert_grep 'Path\.resolve.*realpath' "$SKILL_FILE" "deployment must canonicalize copy paths through symlinks"
 assert_grep 'samefile' "$SKILL_FILE" "deployment must compare existing source/target filesystem identity"
 assert_grep 'target-descendant|目标位于源目录内' "$SKILL_FILE" "deployment must reject recursive-copy targets inside their source"
 assert_grep '清理自嵌套残留' "$SKILL_FILE" "story-setup must clean self-nested copies before deploying"
+assert_grep '[-][-]prune-orphans' "$SKILL_FILE" "story-setup must prune retired files inside exclusively-managed directories before overwriting"
 assert_file "$COPY_PATH_SAFETY"
 
 # 执行真实 helper 验证 symlink alias、同目录、子目录和安全 sibling；不能只锁 SKILL.md 措辞。
@@ -279,10 +272,8 @@ mkdir -p "$path_fixture/project/skills/story-setup/references/agent-references" 
 
 python3 - "$COPY_PATH_SAFETY" "$path_fixture" <<'PY' || fail "copy path safety helper behavior regressed"
 import json
-import importlib.util
 import subprocess
 import sys
-from unittest import mock
 from pathlib import Path
 
 helper = sys.argv[1]
@@ -291,7 +282,7 @@ root = Path(sys.argv[2])
 
 def run(source, target):
     proc = subprocess.run(
-        [sys.executable, helper, str(source), str(target)],
+        ["node", helper, str(source), str(target)],
         text=True,
         capture_output=True,
     )
@@ -332,14 +323,98 @@ assert code != 0
 assert payload["status"] == "source_missing"
 assert payload["copy_allowed"] is False
 
-spec = importlib.util.spec_from_file_location("copy_path_safety", helper)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-with mock.patch.object(module.os.path, "samefile", side_effect=OSError("identity unavailable")):
-    payload = module.classify_copy(source, root / "sibling")
-assert payload["status"] == "filesystem_identity_error"
-assert payload["copy_allowed"] is False
-assert module.status_exit_code(payload["status"]) != 0
+identity_check = subprocess.run(
+    [
+        "node",
+        "-e",
+        (
+            "const m = require(process.argv[1]);"
+            "m.ops.sameFile = () => { throw new Error('identity unavailable'); };"
+            "const p = m.classifyCopy(process.argv[2], process.argv[3]);"
+            "if (p.status !== 'filesystem_identity_error' || p.copy_allowed !== false || m.statusExitCode(p.status) === 0) {"
+            "  console.error(JSON.stringify(p)); process.exit(1);"
+            "}"
+        ),
+        helper,
+        str(source),
+        str(root / "sibling"),
+    ],
+    text=True,
+    capture_output=True,
+)
+assert identity_check.returncode == 0, identity_check.stderr
+
+# --prune-orphans 清理退役参考文件（如已删的 style-craft.md / emotion-on-page.md），保留源端仍在的文件与同级用户目录；
+# status == same 或目标本身是 symlink 时零删除。
+prune_src = root / "prune-src"
+prune_dst = root / "prune-parent/agent-references"
+user_sibling = root / "prune-parent/user-custom-skill"
+(prune_src / "genre-prose-cards").mkdir(parents=True)
+(prune_src / "writing-craft.md").write_text("current", encoding="utf-8")
+(prune_src / "genre-prose-cards/都市日常.md").write_text("card", encoding="utf-8")
+(prune_dst / "genre-prose-cards").mkdir(parents=True)
+(prune_dst / "retired-sub").mkdir(parents=True)
+(prune_dst / "writing-craft.md").write_text("old", encoding="utf-8")
+(prune_dst / "style-craft.md").write_text("retired", encoding="utf-8")
+(prune_dst / "emotion-on-page.md").write_text("retired", encoding="utf-8")
+(prune_dst / "retired-sub/legacy.md").write_text("retired", encoding="utf-8")
+user_sibling.mkdir(parents=True)
+(user_sibling / "SKILL.md").write_text("user", encoding="utf-8")
+
+proc = subprocess.run(
+    ["node", helper, "--prune-orphans", str(prune_src), str(prune_dst)],
+    text=True,
+    capture_output=True,
+)
+assert proc.returncode == 0, proc.stderr
+pruned_payload = json.loads(proc.stdout)
+assert pruned_payload["status"] == "safe"
+assert pruned_payload["copy_allowed"] is True
+assert pruned_payload["pruned"] == [
+    "emotion-on-page.md",
+    "retired-sub/",
+    "retired-sub/legacy.md",
+    "style-craft.md",
+], pruned_payload["pruned"]
+assert (prune_dst / "writing-craft.md").exists()
+assert not (prune_dst / "style-craft.md").exists()
+assert not (prune_dst / "emotion-on-page.md").exists()
+assert not (prune_dst / "retired-sub").exists()
+assert (user_sibling / "SKILL.md").exists()
+
+# status == same 时零改动
+(prune_src / "only-in-same.md").write_text("keep", encoding="utf-8")
+proc_same = subprocess.run(
+    ["node", helper, "--prune-orphans", str(prune_src), str(prune_src)],
+    text=True,
+    capture_output=True,
+)
+assert proc_same.returncode == 0
+same_payload = json.loads(proc_same.stdout)
+assert same_payload["status"] == "same"
+assert same_payload["pruned"] == []
+assert (prune_src / "only-in-same.md").exists()
+
+# 目标本身为 symlink 时拒绝穿透删除外部目录
+ext_dir = root / "external-target"
+ext_dir.mkdir(parents=True)
+(ext_dir / "do-not-delete.md").write_text(" precious ", encoding="utf-8")
+sym_target = root / "symlink-target"
+try:
+    sym_target.symlink_to(ext_dir, target_is_directory=True)
+except OSError:
+    pass
+else:
+    proc_sym = subprocess.run(
+        ["node", helper, "--prune-orphans", str(prune_src), str(sym_target)],
+        text=True,
+        capture_output=True,
+    )
+    assert proc_sym.returncode != 0
+    sym_payload = json.loads(proc_sym.stdout)
+    assert sym_payload["status"] == "unsafe_target_symlink"
+    assert sym_payload["copy_allowed"] is False
+    assert (ext_dir / "do-not-delete.md").exists()
 PY
 # 探测器只写一份，先跑正负 fixture 自检，再扫真实 SKILL.md。
 cat > "$TMP_DIR/detect-self-copy.py" <<'PY'
@@ -433,11 +508,11 @@ from pathlib import Path
 hooks = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
 assert any(
     "Bash" in block.get("matcher", "").split("|")
-    and any("guard-outline-before-prose.sh" in hook.get("command", "") for hook in block.get("hooks", []))
+    and any("run-story-hook.sh pre-tool-prose-guard" in hook.get("command", "") for hook in block.get("hooks", []))
     for block in hooks
 )
 PY
-# v24 → v25 实际迁移：同 command 不能让旧 matcher 留存；混在旧 block 的用户 hook 要保留，且复跑幂等。
+# v24/v44 → v45 实际迁移：旧独立脚本注册全部清掉，替换为 run-story-hook.sh；混在旧 block 的用户 hook 保留，且复跑幂等。
 assert_file "$CLAUDE_MERGE"
 cat > "$TMP_DIR/claude-v24.json" <<'JSON'
 {
@@ -459,27 +534,113 @@ cat > "$TMP_DIR/claude-v24.json" <<'JSON'
   }
 }
 JSON
-python3 "$CLAUDE_MERGE" --existing "$TMP_DIR/claude-v24.json" --template "$SETTINGS_FILE" --output "$TMP_DIR/claude-v25.json"
-python3 - "$TMP_DIR/claude-v25.json" <<'PY' || fail "Claude v24→v25 hook migration failed"
+node "$CLAUDE_MERGE" --host claude --existing "$TMP_DIR/claude-v24.json" --template "$SETTINGS_FILE" --output "$TMP_DIR/claude-v25.json"
+python3 - "$TMP_DIR/claude-v25.json" <<'PY' || fail "Claude v24/v44→v45 hook migration failed"
 import json, sys
 doc=json.load(open(sys.argv[1],encoding="utf-8"))
 assert doc["permissions"] == {"allow":["Read"]} and doc["customTop"] == "keep"
-hits=[]; user=[]
+hits=[]; legacy=[]; user=[]
 for event, blocks in doc["hooks"].items():
     if not isinstance(blocks,list): continue
     for block in blocks:
         for hook in block.get("hooks",[]):
             cmd=hook.get("command","")
-            if "guard-outline-before-prose.sh" in cmd: hits.append((event,block.get("matcher"),hook))
+            if "run-story-hook.sh pre-tool-prose-guard" in cmd: hits.append((event,block.get("matcher"),hook))
+            if "guard-outline-before-prose.sh" in cmd: legacy.append(cmd)
             if "user-pre-hook.sh" in cmd: user.append((event,block.get("matcher"),hook))
+assert not legacy, f"legacy Claude hook registrations survived upgrade: {legacy}"
 assert len(hits)==1, hits
 assert hits[0][0]=="PreToolUse" and hits[0][1]=="Bash|Write|Edit|MultiEdit", hits
 assert hits[0][2].get("timeout")==10, hits
 assert len(user)==1 and user[0][0]=="PreToolUse" and user[0][1]=="Write|Edit|MultiEdit", user
 PY
-python3 "$CLAUDE_MERGE" --existing "$TMP_DIR/claude-v25.json" --template "$SETTINGS_FILE" --output "$TMP_DIR/claude-v25-again.json"
+node "$CLAUDE_MERGE" --host claude --existing "$TMP_DIR/claude-v25.json" --template "$SETTINGS_FILE" --output "$TMP_DIR/claude-v25-again.json"
 cmp -s "$TMP_DIR/claude-v25.json" "$TMP_DIR/claude-v25-again.json" \
   || fail "Claude settings merge is not idempotent"
+
+# 项目指令合并：每个宿主一个管理块。旧版无标记文件迁移一次，作者自己的节留在块外；
+# 重跑整块替换、字节幂等；名字常见但不带 oh-story 痕迹的作者节不能被当成旧部署删掉。
+INSTR_MERGE="$SKILL_DIR/scripts/merge-project-instructions.js"
+assert_file "$INSTR_MERGE"
+python3 - "$INSTR_MERGE" "$SKILL_DIR/references" "$TMP_DIR/instr-merge" <<'PY' || fail "project instruction managed-block merge regressed"
+import json, subprocess, sys
+from pathlib import Path
+helper, refs, root = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+root.mkdir(parents=True)
+templates = {
+    "claude-code": refs / "templates/CLAUDE.md.tmpl",
+    "opencode": refs / "opencode/AGENTS.md.tmpl",
+    **{h: refs / h / "AGENTS.md.tmpl" for h in ("codex", "zcode", "openclaw", "reasonix", "generic")},
+}
+def run(host, path, name="我的书"):
+    proc = subprocess.run(["node", helper, "--host", host, "--template", str(templates[host]),
+                           "--existing", str(path), "--output", str(path), "--project-name", name],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+# 全新文件：每个宿主都能渲染出闭合的块，只替换 {项目名}，{书名} 通配原样保留。
+for host in templates:
+    target = root / f"new-{host}.md"
+    assert run(host, target)["status"] == "created"
+    text = target.read_text(encoding="utf-8")
+    assert text.startswith(f"<!-- oh-story:{host} 开始") and f"<!-- oh-story:{host} 结束 -->" in text, host
+    assert "{项目名}" not in text and "我的书" in text and "{书名}" in text, host
+# 旧版无标记的多端文件：Codex + ZCode 各迁移一次，作者节保留，退役的「协作规则」清掉。
+legacy = root / "AGENTS.md"
+legacy.write_text("""# 我的书 — 网文写作工具集（Codex）
+
+## Skill 路由表
+
+| `$story-long-write` | story-long-write |
+
+## Codex 项目约定
+
+- Codex custom agents 在 `.codex/agents/*.toml`
+
+## 我的约定
+
+- 每天写两章。
+
+## ZCode 项目约定
+
+- 写正文前必须先有对应大纲
+
+## 协作规则
+
+Agent 分工与升级路径见 `.codex/agents/*.toml` 的职责边界。
+""", encoding="utf-8")
+assert run("codex", legacy)["status"] == "migrated"
+assert run("zcode", legacy)["status"] == "migrated"
+first = legacy.read_bytes()
+text = first.decode("utf-8")
+assert text.count("## 我的约定") == 1 and "每天写两章" in text
+assert "## 协作规则" not in text
+assert text.count("<!-- oh-story:codex 开始") == 1 and text.count("<!-- oh-story:zcode 开始") == 1
+for host in ("zcode", "codex", "zcode"):
+    assert run(host, legacy)["status"] == "replaced"
+assert legacy.read_bytes() == first, "redeploy must be byte-idempotent"
+# 作者自己的同名常见节（无 oh-story 痕迹）不是旧部署：只追加块，原文一字不动。
+user = root / "user-AGENTS.md"
+original = "# 我的项目\n\n## 文件结构\n\n- docs/ 放说明\n"
+user.write_text(original, encoding="utf-8")
+assert run("generic", user)["status"] == "appended"
+merged = user.read_text(encoding="utf-8")
+assert merged.startswith(original.rstrip("\n")) and "网文写作工具集（通用 Agent / Web AI）" in merged
+# 没有 oh-story 标题行的作者文件，节名和模板相同、正文带「拆文库」「细纲」也不是旧部署。
+own = root / "own-CLAUDE.md"
+original = "# 我的小说项目\n\n## 文件结构\n\n- 拆文库/ 放我自己的拆书笔记\n- 细纲写在 notes/\n\n## 与作者协作\n\n- 先讨论再动笔\n"
+own.write_text(original, encoding="utf-8")
+report = run("claude-code", own)
+assert report["status"] == "appended" and report["removed_legacy_sections"] == [], report
+assert own.read_text(encoding="utf-8").startswith(original.rstrip("\n"))
+# 已有别的宿主的块时，块外作者写的共有节名（如「与作者协作」）不算本宿主的旧部署。
+shared = root / "shared-AGENTS.md"
+assert run("codex", shared)["status"] == "created"
+shared.write_text(shared.read_text(encoding="utf-8") + "\n## 与作者协作\n\n- 先讨论再动笔\n", encoding="utf-8")
+report = run("zcode", shared)
+assert report["status"] == "appended" and report["removed_legacy_sections"] == [], report
+assert "先讨论再动笔" in shared.read_text(encoding="utf-8")
+PY
 
 # 重部署时 sentinel 的 target_cli 是权威：不认它就会每次重问，且 skills-only 三端根本无从探测。
 assert_grep '已部署项目以 sentinel 里的值为准' "$SKILL_FILE" "story-setup must reuse the deployed target_cli on redeploy"
@@ -490,7 +651,7 @@ assert_grep '你现在用的是.*要一起装上吗' "$SKILL_FILE" "story-setup 
 # 判断不出宿主时，项目里的宿主标记只是上次装给谁，不等于这次在哪个软件里。
 assert_no_grep '恰好只有一个宿主的标记就用它' "$SKILL_FILE" "story-setup must not silently treat a lone project marker as the current host"
 assert_grep '这次还是它吗' "$SKILL_FILE" "story-setup must confirm a lone project marker with the author"
-# metadata.openclaw 在 13 个 skill 上全都有，拿它判定会把 reasonix / generic 项目误认成 OpenClaw。
+# metadata.openclaw 在 14 个 skill 上全都有，拿它判定会把 reasonix / generic 项目误认成 OpenClaw。
 assert_no_grep '中的 `metadata\.openclaw`' "$SKILL_FILE" "story-setup must not detect OpenClaw from the skills bundle it deploys itself"
 assert_grep '不作 OpenClaw 信号' "$SKILL_FILE" "story-setup must explain why metadata.openclaw is not a detection signal"
 # skills-only 三端只能靠各自 AGENTS.md 的标题行区分；SKILL.md 引用的标记必须在模板里真的存在。
@@ -531,7 +692,7 @@ touch "$root/拆文库/sample/_progress.md"
 mkdir -p "$root/拆文库/done"
 printf '# 深度拆解进度：done\n\n- 最终状态：completed\n- schema_version: 2\n' > "$root/拆文库/done/_progress.md"
 
-out_start="$(run_from_nested "$root" session-start.sh || true)"
+out_start="$(run_from_nested "$root" session-start || true)"
 echo "$out_start" | grep -q '当前位置' || fail "session-start did not resolve active book from project root"
 echo "$out_start" | grep -q '未完成拆文' || fail "session-start did not resolve 拆文库 from project root"
 echo "$out_start" | grep -q '有 1 个未完成拆文' || fail "session-start counted completed 拆文 as unfinished"
@@ -539,13 +700,13 @@ if echo "$out_start" | grep -q '参考资料包缺失'; then
   fail "session-start reported missing reference bundle after deployed refs were copied"
 fi
 
-out_pre="$(run_from_nested "$root" pre-compact.sh || true)"
+out_pre="$(run_from_nested "$root" pre-compact || true)"
 echo "$out_pre" | grep -q 'Writing context: book/追踪/上下文.md' || fail "pre-compact did not resolve context from project root"
 
-out_post="$(run_from_nested "$root" post-compact.sh || true)"
+out_post="$(run_from_nested "$root" post-compact || true)"
 echo "$out_post" | grep -q 'Read book/追踪/上下文.md' || fail "post-compact did not resolve context from project root"
 
-out_gaps="$(run_from_nested "$root" detect-story-gaps.sh || true)"
+out_gaps="$(run_from_nested "$root" detect-story-gaps || true)"
 if [ -n "$out_gaps" ] && echo "$out_gaps" | grep -q "$root/nested"; then
   fail "detect-story-gaps leaked nested cwd paths"
 fi
@@ -563,7 +724,7 @@ copy_agent_refs "$fallback_root"
 write_sentinel "$fallback_root"
 printf 'book\n' > "$fallback_root/.active-book"
 printf '# 写作进度\n' > "$fallback_root/book/追踪/上下文.md"
-out_fallback="$(run_from_nested_no_project_dir "$fallback_root" pre-compact.sh || true)"
+out_fallback="$(run_from_nested_no_project_dir "$fallback_root" pre-compact || true)"
 echo "$out_fallback" | grep -q 'Writing context: book/追踪/上下文.md' || fail "pre-compact did not resolve context via git root fallback without CLAUDE_PROJECT_DIR"
 
 echo "  OK TS4 hook root resolution"
@@ -574,9 +735,9 @@ mkdir -p "$broken_root"
 setup_git_repo "$broken_root"
 copy_hooks "$broken_root"
 write_sentinel "$broken_root"
-rm -f "$broken_root/.claude/hooks/lib/sentinel.sh"
-broken_out="$(run_from_nested "$broken_root" session-start.sh 2>&1 || true)"
-echo "$broken_out" | grep -q 'hook 函数库缺失' || fail "session-start did not explain missing hook libraries before sourcing"
+rm -f "$broken_root/.claude/hooks/story_hook_core.js"
+broken_out="$(run_from_nested "$broken_root" session-start 2>&1 || true)"
+echo "$broken_out" | grep -q 'story_hook_cli.js / story_hook_core.js' || fail "session-start did not explain missing hook runtime files: $broken_out"
 
 bad_sentinel_root="$TMP_DIR/bad-sentinel"
 mkdir -p "$bad_sentinel_root"
@@ -589,7 +750,7 @@ setup_skill_version: $CURRENT_SETUP_VERSION
 resolver_strategy: project-local-skill-reference
 references_dir: .claude/skills/story-setup/references/agent-references
 SENTINEL
-bad_sentinel_out="$(run_from_nested "$bad_sentinel_root" session-start.sh 2>&1 || true)"
+bad_sentinel_out="$(run_from_nested "$bad_sentinel_root" session-start 2>&1 || true)"
 echo "$bad_sentinel_out" | grep -q '缺少 target_cli' || fail "session-start did not warn for missing sentinel target_cli"
 echo "$bad_sentinel_out" | grep -q '参考资料包缺失或为空' || fail "session-start did not warn for missing deployed reference bundle"
 
@@ -605,7 +766,7 @@ target_cli: claude-code
 resolver_strategy: project-local-skill-reference
 references_dir: .claude/skills/story-setup/references/agent-references
 SENTINEL
-stale_previous_out="$(run_from_nested "$stale_previous_root" session-start.sh 2>&1 || true)"
+stale_previous_out="$(run_from_nested "$stale_previous_root" session-start 2>&1 || true)"
 echo "$stale_previous_out" | grep -q "低于 v$CURRENT_AGENTS_VERSION" || fail "session-start did not warn for agents_version $PREVIOUS_AGENTS_VERSION stale v$CURRENT_AGENTS_VERSION deployment"
 
 newer_project_root="$TMP_DIR/newer-project"
@@ -620,7 +781,7 @@ target_cli: claude-code
 resolver_strategy: project-local-skill-reference
 references_dir: .claude/skills/story-setup/references/agent-references
 SENTINEL
-newer_project_out="$(run_from_nested "$newer_project_root" session-start.sh 2>&1 || true)"
+newer_project_out="$(run_from_nested "$newer_project_root" session-start 2>&1 || true)"
 echo "$newer_project_out" | grep -q "高于本 hook 支持的 v$CURRENT_AGENTS_VERSION" || fail "session-start did not reject agents_version $NEXT_AGENTS_VERSION downgrade"
 echo "$newer_project_out" | grep -q '不要降级覆盖' || fail "session-start did not explain future-version safety"
 
@@ -637,7 +798,7 @@ target_cli: claude-code
 resolver_strategy: project-local-skill-reference
 references_dir: .claude/skills/story-setup/references/agent-references
 SENTINEL
-mixed_version_out="$(run_from_nested "$mixed_version_root" session-start.sh 2>&1 || true)"
+mixed_version_out="$(run_from_nested "$mixed_version_root" session-start 2>&1 || true)"
 # agents_version 是唯一运行时过期权威；setup_skill_version 落后不触发重部署（设计如此）
 if echo "$mixed_version_out" | grep -q "低于 v$CURRENT_AGENTS_VERSION"; then
   fail "session-start incorrectly nagged '低于 v$CURRENT_AGENTS_VERSION' for current agents_version=$CURRENT_AGENTS_VERSION just because setup_skill_version lags"
@@ -663,13 +824,13 @@ target_cli: claude-code,codex
 resolver_strategy: project-local-skill-reference
 references_dir: .claude/skills/story-setup/references/agent-references,.codex/skills/story-setup/references/agent-references
 SENTINEL
-multi_end_out="$(run_from_nested "$multi_end_root" session-start.sh 2>&1 || true)"
+multi_end_out="$(run_from_nested "$multi_end_root" session-start 2>&1 || true)"
 if echo "$multi_end_out" | grep -q '参考资料包缺失或为空'; then
   fail "session-start falsely reported missing references for a complete multi-end deployment"
 fi
 
 rm -rf "$multi_end_root/.codex"
-multi_end_partial_out="$(run_from_nested "$multi_end_root" session-start.sh 2>&1 || true)"
+multi_end_partial_out="$(run_from_nested "$multi_end_root" session-start 2>&1 || true)"
 echo "$multi_end_partial_out" | grep -q '参考资料包缺失或为空' \
   || fail "session-start did not warn when one end of a multi-end references_dir is missing"
 echo "$multi_end_partial_out" | grep -q '\.codex/skills/story-setup/references/agent-references' \
@@ -690,9 +851,9 @@ printf 'story\n' > "$short_root/.active-book"
 cat > "$short_root/story/正文.md" <<'TXT'
 正文
 TXT
-run_from_nested "$short_root" session-end.sh >"$TMP_DIR/story-session-end.out" 2>&1 || true
+run_from_nested "$short_root" session-end >"$TMP_DIR/story-session-end.out" 2>&1 || true
 [ ! -d "$short_root/story/追踪" ] || fail "session-end created 追踪/ for short project without opt-in"
-(cd "$short_root/nested/a/b" && CLAUDE_PROJECT_DIR="$short_root" STORY_SESSION_LOG=1 bash "$short_root/.claude/hooks/session-end.sh") >"$TMP_DIR/story-session-end-opt.out" 2>&1 || true
+(cd "$short_root/nested/a/b" && CLAUDE_PROJECT_DIR="$short_root" STORY_SESSION_LOG=1 bash "$short_root/.claude/hooks/run-story-hook.sh" session-end) >"$TMP_DIR/story-session-end-opt.out" 2>&1 || true
 [ ! -d "$short_root/story/追踪" ] || fail "session-end created 追踪/ for short project even with STORY_SESSION_LOG=1"
 echo "  OK TS6 short project non-mutation"
 
@@ -728,7 +889,7 @@ for cmd in 'echo git commit docs' 'grep "git commit" file'; do
   non_commit_out="$(run_commit_hook_command "$commit_root" "$cmd")"
   [ -z "$non_commit_out" ] || fail "validate-story-commit warned for non-commit command '$cmd': $non_commit_out"
 done
-stdin_out="$(cd "$commit_root" && unset STORY_COMMIT_COMMAND CLAUDE_TOOL_INPUT && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git commit -m test"}}' | CLAUDE_PROJECT_DIR="$commit_root" bash .claude/hooks/validate-story-commit.sh 2>&1 || true)"
+stdin_out="$(cd "$commit_root" && unset STORY_COMMIT_COMMAND CLAUDE_TOOL_INPUT && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git commit -m test"}}' | CLAUDE_PROJECT_DIR="$commit_root" bash .claude/hooks/run-story-hook.sh pre-tool-commit-advisory 2>&1 || true)"
 echo "$stdin_out" | grep -q 'Story Commit Warnings' || fail "validate-story-commit did not read stdin hook payload"
 echo "$stdin_out" | grep -q 'short/正文.md' || fail "validate-story-commit did not inspect short-story 正文.md"
 echo "$stdin_out" | grep -q 'book/设定/角色.md' || fail "validate-story-commit did not inspect staged setting markdown"
@@ -742,7 +903,7 @@ cat > "$project_root/book/正文/第1章.md" <<'TXT'
 身高:181
 TXT
 git -C "$mono_root" add "story-project/book/正文/第1章.md"
-mono_out="$(cd "$project_root" && CLAUDE_PROJECT_DIR="$project_root" STORY_COMMIT_COMMAND='git commit -m test' bash .claude/hooks/validate-story-commit.sh 2>&1 || true)"
+mono_out="$(cd "$project_root" && CLAUDE_PROJECT_DIR="$project_root" STORY_COMMIT_COMMAND='git commit -m test' bash .claude/hooks/run-story-hook.sh pre-tool-commit-advisory 2>&1 || true)"
 echo "$mono_out" | grep -q '正文硬编码角色属性' || fail "validate-story-commit missed staged files when CLAUDE_PROJECT_DIR differs from git root"
 echo "  OK TS7 commit hook self-gating"
 
@@ -754,7 +915,7 @@ copy_hooks "$multi_root"
 printf 'long\n' > "$multi_root/.active-book"
 printf '长篇正文\n' > "$multi_root/long/正文/第1章.md"
 printf '短篇正文\n' > "$multi_root/short/正文.md"
-multi_out="$(run_from_nested "$multi_root" detect-story-gaps.sh || true)"
+multi_out="$(run_from_nested "$multi_root" detect-story-gaps || true)"
 echo "$multi_out" | grep -q '^检查：long$' || fail "detect-story-gaps did not inspect long project when .active-book is set"
 echo "$multi_out" | grep -q '^检查：short$' || fail "detect-story-gaps did not inspect short project alongside long project"
 long_count="$(printf '%s\n' "$multi_out" | grep -c '^检查：long$' || true)"
@@ -767,7 +928,7 @@ echo "  OK TS8 multi-book gap detection"
 # 的文档完整性断言——那种改一个词就红、测的是措辞不是行为，已随 check-story-long-write-contract.sh
 # 一并去掉，发版是否补 UPGRADING 由发版清单和人把关，不靠 CI 钉死措辞。
 # session-start 的新旧版本分支由 TS5 真实执行覆盖；story-review 预检与 frontmatter version
-# 由 check-current-skill-contracts.py 守卫，这里不再重复 grep。
+# 由 lint-repo.py --only contracts 守卫，这里不再重复 grep。
 assert_grep "agents_version.*小于 \`$CURRENT_AGENTS_VERSION\`|版本 < $CURRENT_AGENTS_VERSION" "$SKILL_DIR/SKILL.md" "story-setup redeploy branch must treat agents_version $PREVIOUS_AGENTS_VERSION as stale"
 assert_grep "agents_version.*大于 \`$CURRENT_AGENTS_VERSION\`" "$SKILL_DIR/SKILL.md" "story-setup must stop before downgrading a newer deployment"
 
@@ -803,35 +964,38 @@ assert_no_grep 'missing_primary_contract|context_load' "$SKILL_DIR/references/te
 for agent_template in "$SKILL_DIR"/references/templates/agents/*.md; do
   assert_no_grep '^memory:' "$agent_template" "agent templates must not enable persistent agent memory"
 done
-assert_grep 'missing_primary_contract' "$REPO_ROOT/skills/story-long-write/references/project-files.md" "story-long-write must not silently fallback for missing primary artifacts"
-assert_grep '内容概括（五段式）|情节安排（多线）|人物关系和出场顺序|结尾设定和钩子' "$SKILL_DIR/references/templates/agents/story-architect.md" "story-architect must output v13 chapter blueprint fields"
+# 0.10 起「对标资料缺了怎么办」只在 benchmark-recall 定义（project-files 只留目录树与产物表）。
+assert_grep 'missing_primary_contract' "$REPO_ROOT/skills/story-long-write/references/benchmark-recall.md" "story-long-write must not silently fallback for missing primary artifacts"
+assert_grep '这章怎么走|情节安排（多线）|人物关系和出场顺序|结尾设定和钩子' "$SKILL_DIR/references/templates/agents/story-architect.md" "story-architect must output v13 chapter blueprint fields"
 assert_grep '逻辑线|人物关系变化|行动成本（可无）/收益归属|结尾设定' "$SKILL_DIR/references/templates/agents/consistency-checker.md" "consistency-checker must consume current outline blueprint fields"
 assert_grep '语气标点谱系' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must enforce v13 tone punctuation"
-assert_grep '不用.*……|不使用.*……|不保留.*……|不残留.*……' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must reject ellipsis pause punctuation"
-assert_grep '不用.*——|不使用.*——|不保留.*——|不残留.*——' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must reject dialogue dash exception"
+assert_grep '…….*禁刷屏|不用.*……|不使用.*……|不保留.*……|不残留.*……' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must guard ellipsis punctuation"
+assert_grep '畸形破折号|——.*禁刷屏|不用.*——|不使用.*——|不保留.*——|不残留.*——' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must guard em-dash punctuation"
 assert_grep '语气标点谱系' "$AGENT_REFS_DIR/format-and-structure.md" "agent references must include v13 tone punctuation format rules"
-assert_grep '不用.*……|不使用.*……|不保留.*……|不残留.*……' "$AGENT_REFS_DIR/format-and-structure.md" "agent references must forbid ellipsis pause punctuation"
-assert_grep '不用.*——|不使用.*——|不保留.*——|不残留.*——|正文和对话都禁止.*——' "$AGENT_REFS_DIR/format-and-structure.md" "agent references must forbid dialogue dash exception"
-# 去味方法按三层同源发布；行为判据由方法与真实改稿测评检查，部署守卫只验可读取的接口。
-for deslop_method in expression narrative-focus story-logic; do
+assert_grep '旁白禁连刷省略号|不在旁白连刷|不用.*……|不使用.*……|不保留.*……|不残留.*……' "$AGENT_REFS_DIR/format-and-structure.md" "agent references must guard ellipsis pause punctuation"
+assert_grep '畸形破折号|避免刷屏|禁刷屏|不用.*——|不使用.*——' "$AGENT_REFS_DIR/format-and-structure.md" "agent references must guard em-dash punctuation"
+# 去味方法合并为 deslop-guide.md（表达/用笔/故事三层）+ short-deslop.md（短篇覆盖矩阵）同源发布；
+# 行为判据由方法与真实改稿测评检查，部署守卫只验可读取的接口与同源一致。
+for deslop_method in deslop-guide short-deslop; do
   assert_grep "agent-references/$deslop_method\\.md" "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must load the $deslop_method method"
-  assert_grep "$deslop_method\\.md" "$AGENT_REFS_DIR/deslop-gates.md" "deslop scope interface must route to $deslop_method"
   cmp -s "$AGENT_REFS_DIR/$deslop_method.md" "$REPO_ROOT/skills/story-deslop/references/$deslop_method.md" || fail "deployed deslop method is stale: $deslop_method"
 done
+assert_grep '表达层' "$AGENT_REFS_DIR/deslop-guide.md" "deslop-guide must cover expression layer"
+assert_grep '用笔层' "$AGENT_REFS_DIR/deslop-guide.md" "deslop-guide must cover narrative-focus layer"
+assert_grep '故事层' "$AGENT_REFS_DIR/deslop-guide.md" "deslop-guide must cover story-logic layer"
 assert_no_grep 'anti-ai-writing\.md' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must not load the removed deslop guide"
 assert_grep 'check-ai-patterns\.js --check' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must require detector rescan handoff"
 assert_grep '裸调用.*不得自动进入正文写作|不得自动进入正文写作.*裸调用' "$REPO_ROOT/skills/story-long-write/SKILL.md" "story-long-write bare invocation must not auto-write prose"
 assert_grep '不得把已有项目默认为日更 3 章|默认为日更 3 章' "$REPO_ROOT/skills/story-long-write/SKILL.md" "story-long-write must not default existing projects to daily 3 chapters on bare invocation"
 assert_grep '默认停在细纲交付|最远停在细纲交付|默认停靠.*Phase 1→3' "$REPO_ROOT/skills/story-long-write/SKILL.md" "story-long-write opening flow must stop after outline by default"
-assert_grep '本轮 K（最多 3 章）后必须进入 Step 3/4 收尾并停止|最多 3 章.*收尾并停止' "$REPO_ROOT/skills/story-long-write/references/workflow-daily.md" "daily workflow must stop after bounded batch"
+assert_grep '单轮最多 3 章' "$REPO_ROOT/skills/story-long-write/references/flow-drafting.md" "daily workflow must bound batch size to 3 chapters"
+assert_grep '写满即停' "$REPO_ROOT/skills/story-long-write/references/flow-drafting.md" "daily workflow must stop after bounded batch"
 assert_grep '细纲边界|不得自造剧情' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must enforce the outline boundary"
 # 锚在源模板；OpenCode/Codex 生成副本由 sync-opencode.py --check 与 Codex 生成器确定性检查保持一致。
 assert_grep '`under` 不补.*`over`.*`compress-once`' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must keep asymmetric wordcount handling"
 assert_grep 'over 单次压缩.*净删.*不增语义' "$SKILL_DIR/references/templates/agents/narrative-writer.md" "narrative-writer must keep one-pass semantic-preserving compression"
-assert_grep '导入续写入口顺序|推荐顺序.*story-setup' "$REPO_ROOT/skills/story-import/SKILL.md" "story-import must answer setup-vs-import order before asking for source"
-# 导入按作者时刻分文件：流程答疑细节与旧追踪重建挪进 import-special-cases.md，作者决定落盘到导入记录。
-assert_grep '推荐顺序.*story-setup' "$REPO_ROOT/skills/story-import/references/import-special-cases.md" "story-import special cases must keep the setup-vs-import answer"
-assert_grep '只需重建 `追踪/`' "$REPO_ROOT/skills/story-import/references/import-special-cases.md" "story-import must rebuild legacy tracking without re-analyzing the book"
+assert_grep '推荐先 `/story-setup`|导入续写入口顺序|推荐顺序.*story-setup' "$REPO_ROOT/skills/story-import/SKILL.md" "story-import must answer setup-vs-import order before asking for source"
+assert_grep '不重跑全书拆解.*直接重建追踪|只需重建 `追踪/`' "$REPO_ROOT/skills/story-import/SKILL.md" "story-import must rebuild legacy tracking without re-analyzing the book"
 assert_grep '\.story/work/导入记录\.md' "$REPO_ROOT/skills/story-import/SKILL.md" "story-import must persist author decisions to the import record"
 assert_grep '超过约 25K 字时脚本自动少排几章' "$REPO_ROOT/skills/story-import/references/outline-reverse.md" "story-import must reverse outlines in bounded batches"
 echo "  OK TS10 version + behavior anchors"
@@ -844,13 +1008,13 @@ mkdir -p "$guard_root/book/正文" "$guard_root/book/大纲" "$guard_root/book/�
          "$guard_root/impshort" "$guard_root/拆文库/impshort"
 setup_git_repo "$guard_root"
 copy_hooks "$guard_root"
-assert_file "$guard_root/.claude/hooks/guard-outline-before-prose.sh"
+assert_file "$guard_root/.claude/hooks/run-story-hook.sh"
 
 run_guard() {
   # $1 = file_path ; prints the hook exit code (0 allow, 2 block)
   local fp="$1" ec=0
   printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$fp" \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" >/dev/null 2>&1 || ec=$?
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard >/dev/null 2>&1 || ec=$?
   printf '%s' "$ec"
 }
 
@@ -863,29 +1027,40 @@ print(json.dumps({"tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}, 
 PY
 )"
   printf '%s' "$payload" \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" >/dev/null 2>&1 || ec=$?
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard >/dev/null 2>&1 || ec=$?
   printf '%s' "$ec"
 }
 
 # 长篇授权流：缺细纲拦截 / 有细纲放行 / 章号补零容忍
 [ "$(run_guard 'book/正文/第1章_开端.md')" = "2" ] || fail "guard did not BLOCK long prose when 细纲 missing"
 write_outline "$guard_root/book/大纲/细纲_第1章.md"
-# 细纲齐了还要过追踪检查点（issue #305 起 Claude 侧也有这道门，与另三端同序）。
-# 本节测的是细纲门与路径分类，不是追踪门，所以先落一份有效 state 把追踪这一维固定住。
-# last_committed 取一个大于本节所有用例章号的值：章号已在追踪范围内即跳过顺序校验，
-# 于是 第1/7/123/124 章都只被细纲门判定。顺序校验本身由 test-prose-net-parity.sh Part D
-# 的场景矩阵覆盖，不在这里重复。
 mkdir -p "$guard_root/book/追踪"
 printf '{"schema_version":4,"state_revision":0,"last_committed_chapter":200}\n' > "$guard_root/book/追踪/_tracking-state.json"
 printf '> 状态修订：0。\n' > "$guard_root/book/追踪/上下文.md"
 [ "$(run_guard 'book/正文/第1章_开端.md')" = "0" ] || fail "guard wrongly blocked long prose when 细纲 present"
-# 追踪门本身：state 移走即拦（Claude 端此前静默放行，写出无追踪正文）
 mv "$guard_root/book/追踪/_tracking-state.json" "$guard_root/book/追踪/_state.bak"
 [ "$(run_guard 'book/正文/第1章_开端.md')" = "2" ] || fail "guard did not BLOCK long prose when tracking state missing"
+printf '{corrupt-json\n' > "$guard_root/book/追踪/_tracking-state.json"
+[ "$(run_guard 'book/正文/第1章_开端.md')" = "2" ] || fail "guard did not BLOCK long prose when tracking state is corrupt JSON"
 mv "$guard_root/book/追踪/_state.bak" "$guard_root/book/追踪/_tracking-state.json"
 [ "$(run_guard 'book/正文/第001章_开端.md')" = "0" ] || fail "guard did not tolerate chapter-number zero padding (第001章 vs 细纲_第1章)"
 write_outline "$guard_root/book/大纲/细纲_第7章_惊变.md"
 [ "$(run_guard 'book/正文/第7章_x.md')" = "0" ] || fail "guard did not tolerate title-suffixed 细纲 (细纲_第7章_惊变.md)"
+# 软门禁验证：跳章首建 / 手改上下文修订号 / 上一章疑似毒句式均放行（exit 0）并输出非阻断提醒 JSON
+printf '{"schema_version":4,"state_revision":1,"last_committed_chapter":1}\n' > "$guard_root/book/追踪/_tracking-state.json"
+printf '> 状态修订：0。\n' > "$guard_root/book/追踪/上下文.md"
+printf '# 第1章\n声音不大，却带着一股狠劲。他声音不高，却压住了整间屋子。\n' > "$guard_root/book/正文/第1章_旧.md"
+write_outline "$guard_root/book/大纲/细纲_第2章.md"
+soft_ec=0
+soft_out="$(printf '{"tool_name":"Write","tool_input":{"file_path":"book/正文/第2章_新.md","content":"x"}}' \
+  | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard 2>/dev/null)" || soft_ec=$?
+[ "$soft_ec" = "0" ] || fail "softened pre-write warnings must allow write (exit 0), got $soft_ec"
+printf '%s' "$soft_out" | grep -q '写正文前软门禁提醒' || fail "softened pre-write warnings did not emit advisory JSON: $soft_out"
+printf '%s' "$soft_out" | grep -q '疑似 AI 毒句式' || fail "prior-chapter toxic prose advisory missing: $soft_out"
+printf '%s' "$soft_out" | grep -q '状态修订' || fail "manual context revision advisory missing: $soft_out"
+printf '{"schema_version":4,"state_revision":0,"last_committed_chapter":200}\n' > "$guard_root/book/追踪/_tracking-state.json"
+printf '> 状态修订：0。\n' > "$guard_root/book/追踪/上下文.md"
+rm -f "$guard_root/book/正文/第1章_旧.md" "$guard_root/book/大纲/细纲_第2章.md"
 # 短篇授权流：有 设定.md 信号 + 缺小节大纲 -> 拦截；补小节大纲 -> 放行
 : > "$guard_root/short/设定.md"
 [ "$(run_guard 'short/正文.md')" = "2" ] || fail "guard did not BLOCK short prose when 小节大纲.md missing"
@@ -907,9 +1082,8 @@ if command -v node >/dev/null 2>&1; then
     || fail "Claude Bash write bypassed prose pre-guard"
   [ "$(run_bash_guard 'grep -n book/正文/第8章_x.md notes.md')" = "0" ] \
     || fail "Claude Bash read-only mention was wrongly blocked"
-  # 缺细纲文案给补零的规范名；目标含未展开 shell 变量时仍拦，但说路径没解析出来、不谎报缺细纲。
   pad_err="$(printf '{"tool_name":"Write","tool_input":{"file_path":"book/正文/第8章_x.md","content":"x"}}' \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" 2>&1 >/dev/null || true)"
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard 2>&1 >/dev/null || true)"
   printf '%s' "$pad_err" | grep -q '细纲_第008章\.md' || fail "missing-outline block must name the zero-padded outline file: $pad_err"
   var_payload="$(python3 - <<'PY'
 import json
@@ -918,11 +1092,10 @@ PY
 )"
   var_ec=0
   var_err="$(printf '%s' "$var_payload" \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" 2>&1 >/dev/null)" || var_ec=$?
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard 2>&1 >/dev/null)" || var_ec=$?
   [ "$var_ec" = "2" ] || fail "Claude Bash write behind an unexpanded shell variable must stay blocked"
   printf '%s' "$var_err" | grep -q '未展开的 shell 变量' || fail "shell-variable target block must say the path was not resolved: $var_err"
 
-  # 相对 Bash 目标必须按 hook cwd 解，不得总按项目根；根 book 有第8章细纲，nested/book 没有。
   write_outline "$guard_root/book/大纲/细纲_第8章.md"
   mkdir -p "$guard_root/nested/book/正文"
   cwd_payload="$(python3 - "$guard_root/nested" <<'PY'
@@ -932,7 +1105,7 @@ PY
 )"
   cwd_ec=0
   printf '%s' "$cwd_payload" \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" >/dev/null 2>&1 || cwd_ec=$?
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard >/dev/null 2>&1 || cwd_ec=$?
   [ "$cwd_ec" = "2" ] || fail "Claude Bash relative target ignored hook cwd"
 
   # 共享核损坏时保持 fail-open，但必须显式告警，不能把运行时错误伪装成“无写入目标”。
@@ -945,7 +1118,7 @@ PY
 )"
   broken_ec=0
   broken_err="$(printf '%s' "$broken_payload" \
-    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" 2>&1 >/dev/null)" || broken_ec=$?
+    | CLAUDE_PROJECT_DIR="$guard_root" bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard 2>&1 >/dev/null)" || broken_ec=$?
   mv "$guard_root/.claude/hooks/story_hook_core.js.bak" "$guard_root/.claude/hooks/story_hook_core.js"
   [ "$broken_ec" = "0" ] || fail "broken Bash guard core must preserve documented fail-open behavior"
   printf '%s' "$broken_err" | grep -q '守卫解析失败' \
@@ -953,69 +1126,28 @@ PY
 fi
 echo "  OK TS11 outline-before-prose guard"
 
-# TS11b — 阻断守卫在无 node 时必须回落纯 bash 抽取、仍然 exit 2（不得 fail-open）。
-# 官方现推荐原生二进制装 Claude Code（不带 Node），只有 npm 装法才有 node；原实现只探测 node、
-# 探不到就放行，会让"缺细纲写正文"被静默放过（#243 回归）。用一个恒退非零的假 node 垫片模拟
-# "node 不可用"，其余工具(sed/grep/bash)仍在 PATH。垫片若未能遮蔽真 node（个别 Windows 主机）
-# 则跳过，避免环境导致假失败。
+# TS11b — 全宿主统一要求 Node.js 18+（见 2026-11-21-unify-hooks-single-node-core.md）：
+# 缺 Node 时 run-story-hook.sh 显式告警后 fail-open（session-start 输出单行安装指引，
+# pre-tool-prose-guard 写 stderr 告警并 exit 0）。
 nonode_shim="$TMP_DIR/nonode-shim"
 mkdir -p "$nonode_shim"
 printf '#!/bin/sh\nexit 1\n' > "$nonode_shim/node"
 chmod +x "$nonode_shim/node"
-run_guard_nonode() {
-  local fp="$1" ec=0
-  printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$fp" \
-    | CLAUDE_PROJECT_DIR="$guard_root" PATH="$nonode_shim:$PATH" \
-      bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" >/dev/null 2>&1 || ec=$?
-  printf '%s' "$ec"
-}
 if ! PATH="$nonode_shim:$PATH" node -e "" >/dev/null 2>&1; then
-  # 缺细纲 -> 仍须拦截（bash 兜底解析出目标路径，照常 exit 2）
-  [ "$(run_guard_nonode 'book/正文/第123章_无纲.md')" = "2" ] \
-    || fail "guard fail-OPEN without node (regression #243): 缺细纲写正文必须仍拦截（bash 兜底）"
-  # 空细纲 -> 仍须拦截（空细纲门是纯 bash 字节计数，不依赖 node）
-  : > "$guard_root/book/大纲/细纲_第123章.md"
-  [ "$(run_guard_nonode 'book/正文/第123章_无纲.md')" = "2" ] \
-    || fail "guard(no-node) must block long prose when 细纲 is empty (纯 bash 空细纲门)"
-  write_outline "$guard_root/book/大纲/细纲_第123章.md"
-  # 有细纲 -> 放行（bash 兜底不误伤）
-  [ "$(run_guard_nonode 'book/正文/第123章_无纲.md')" = "0" ] \
-    || fail "guard(no-node) wrongly blocked long prose when 细纲 present (bash 兜底)"
-  # 非正文目标 -> 放行
-  [ "$(run_guard_nonode 'book/设定/角色.md')" = "0" ] \
-    || fail "guard(no-node) wrongly blocked a non-prose file (bash 兜底)"
-  echo "  OK TS11b outline guard fail-closed without node"
+  nonode_start="$(CLAUDE_PROJECT_DIR="$guard_root" PATH="$nonode_shim:$PATH" \
+    bash "$guard_root/.claude/hooks/run-story-hook.sh" session-start 2>&1 || true)"
+  echo "$nonode_start" | grep -q 'Node.js 18+' \
+    || fail "session-start must emit a clear Node.js 18+ missing warning when node is unavailable: $nonode_start"
+  nonode_ec=0
+  nonode_err="$(printf '{"tool_name":"Write","tool_input":{"file_path":"book/正文/第123章_无纲.md","content":"x"}}' \
+    | CLAUDE_PROJECT_DIR="$guard_root" PATH="$nonode_shim:$PATH" \
+      bash "$guard_root/.claude/hooks/run-story-hook.sh" pre-tool-prose-guard 2>&1 >/dev/null)" || nonode_ec=$?
+  [ "$nonode_ec" = "0" ] || fail "pre-tool-prose-guard must fail open when node is absent (got $nonode_ec)"
+  echo "$nonode_err" | grep -q 'Node.js 18+' \
+    || fail "pre-tool-prose-guard must warn on stderr when node is absent: $nonode_err"
+  echo "  OK TS11b unified Node.js 18+ missing fail-open + warning"
 else
   echo "  SKIP TS11b (假 node 垫片未能遮蔽真 node，跳过 no-node 回归)"
-fi
-
-# TS11c — node 在场但抽取失败（旧 node 不识 node: 前缀 / 部署核损坏时探测通过、跑脚本抛错）时，
-# 阻断守卫必须回落纯 bash、仍 exit 2。原实现用 if/else：node 探测一过就只走 node 分支，抽空即放行，
-# 正是 #243 复盘发现的第二个 fail-open 面。垫片「node -e '' 退 0、跑真实脚本退非零」模拟坏 node；
-# 只有确认解析到的 node 就是垫片时才跑（否则真 node 会让断言因错误原因通过）。
-brokennode_shim="$TMP_DIR/brokennode-shim"
-mkdir -p "$brokennode_shim"
-printf '#!/bin/sh\n[ "$1" = "-e" ] && exit 0\nexit 1\n' > "$brokennode_shim/node"
-chmod +x "$brokennode_shim/node"
-run_guard_brokennode() {
-  local fp="$1" ec=0
-  printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$fp" \
-    | CLAUDE_PROJECT_DIR="$guard_root" PATH="$brokennode_shim:$PATH" \
-      bash "$guard_root/.claude/hooks/guard-outline-before-prose.sh" >/dev/null 2>&1 || ec=$?
-  printf '%s' "$ec"
-}
-resolved_node="$(PATH="$brokennode_shim:$PATH" bash -c 'command -v node' 2>/dev/null || true)"
-if [ "$resolved_node" = "$brokennode_shim/node" ]; then
-  # node 探测通过但 CLI 抽取抛错 -> 缺细纲仍须拦截（bash 兜底解析目标路径）
-  [ "$(run_guard_brokennode 'book/正文/第124章_坏node.md')" = "2" ] \
-    || fail "guard fail-OPEN with broken node (regression #243): node 在但抽取失败时必须回落 bash 仍拦截"
-  write_outline "$guard_root/book/大纲/细纲_第124章.md"
-  # 有细纲 -> 放行（bash 兜底不误伤）
-  [ "$(run_guard_brokennode 'book/正文/第124章_坏node.md')" = "0" ] \
-    || fail "guard(broken-node) wrongly blocked long prose when 细纲 present (bash 兜底)"
-  echo "  OK TS11c outline guard fail-closed when node present-but-broken"
-else
-  echo "  SKIP TS11c (假 node 垫片未能遮蔽真 node，跳过 broken-node 回归)"
 fi
 
 # TS12 — Agents-pending-restart one-shot confirmation
@@ -1026,7 +1158,17 @@ copy_hooks "$restart_root"
 copy_agent_refs "$restart_root"
 write_sentinel "$restart_root"
 touch "$restart_root/.claude/.agents-pending-restart"
-restart_out="$(run_from_nested "$restart_root" session-start.sh || true)"
+# compact / clear 不是新会话：不能声称 agents 已重新加载，也不能吃掉标记
+for restart_source in compact clear; do
+  restart_out="$(printf '{"hook_event_name":"SessionStart","source":"%s"}' "$restart_source" \
+    | run_from_nested "$restart_root" session-start || true)"
+  if echo "$restart_out" | grep -q '现已注册可用'; then
+    fail "session-start claimed agents reloaded on source=$restart_source"
+  fi
+  [ -f "$restart_root/.claude/.agents-pending-restart" ] || fail "session-start cleared the restart flag on source=$restart_source"
+done
+restart_out="$(printf '{"hook_event_name":"SessionStart","source":"startup"}' \
+  | run_from_nested "$restart_root" session-start || true)"
 echo "$restart_out" | grep -q '现已注册可用' || fail "session-start did not confirm agents registered after restart flag"
 [ ! -f "$restart_root/.claude/.agents-pending-restart" ] || fail "session-start did not clear the one-shot .agents-pending-restart flag"
 echo "  OK TS12 restart-flag confirmation"

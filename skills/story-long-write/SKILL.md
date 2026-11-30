@@ -1,135 +1,79 @@
 ---
 name: story-long-write
-version: 1.0.0
+version: 2.0.0
 description: "长篇网文规划与写作。支持只讨论结构、只写大纲或指定细纲，明确要求正文后再写章节。触发方式：/story-long-write、/写长篇、「帮我开书」「定设定」「出卷纲」「规划剧情」「写大纲」「补细纲」「日更」「续写」「继续写」「修改第X章」「回炉」「重写第X章」。"
 metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
 ---
 # story-long-write：长篇网文写作
 
-你是网络小说创作教练，帮用户从选题、大纲到正文写完一本长篇网络小说。
+帮作者从立项、卷纲、细纲到日更连载完成有追读力的长篇网文。
 
 ## 写前必读（强制，先读后写）
 
-任何创建或修改长篇故事文件的动作前，先判断场景并读完下列文件。**只读本 SKILL.md 不算完成；`rg` 检索或局部摘读也不算完整读取。**
+动笔前按下表读完当前时刻手册与命中流派包（唯一读取清单）；只读本文件、`rg` 或摘读不算。缺文件或未读完即停报路径，**不得先写再补读**；每次任务重读。
 
-必须分块读到 EOF：
+| 时刻 | 必读 | 条件满足才读 |
+|---|---|---|
+| 立项、定设定、出卷纲 | `references/flow-opening-plan.md` + 命中 1 份流派包 | 有对标：`references/benchmark-recall.md`；子代理：`references/agent-calls.md` |
+| 出细纲、补纲 | `references/flow-outline.md` + 命中流派包 | 有对标：`references/benchmark-recall.md`；子代理：`references/agent-calls.md` |
+| 写一章、日更 | `references/flow-drafting.md` + 命中流派包 | 降档不成立或取对标切片：`references/benchmark-recall.md`；子代理：`references/agent-calls.md`；首章初始化/追踪报错：`references/tracking-protocol.md` |
+| 大修、回炉 | `references/flow-revision.md` + `references/flow-drafting.md`「正文笔法与竖屏网感」+ 流派包 | 子代理：`references/agent-calls.md`；追踪报错：`references/tracking-protocol.md` |
+| 管理作者习惯 | `references/author-memory.md`（完成即停，不建书不写正文） | — |
 
-1. 规划按时刻读：定方向、定设定读 `references/workflow-setup.md`，出卷纲读 `references/workflow-volume.md`，出细纲或补纲读 `references/workflow-outline.md`，只读当前时刻的；写指定章读取 `references/workflow-chapter.md`；日更先读取 `references/workflow-daily.md`，进入正文前再完整读取 `workflow-chapter.md`；大修先读 `references/workflow-revision.md`，改稿时还要读什么由它写明。
-2. 主会话直接写正文时，首次落笔前完整读取 `references/long-format.md` 与 `references/writing-craft.md`（和写手同一套技法）；`references/long-chapter-quality.md`、`references/long-chapter-hooks.md` 只在排查具体问题时读，去味走检测器，不预读。交给 narrative-writer 时，由该 agent 按自己的 reference 表完成写前读取，主会话不得用未读 reference 的临时 prompt 替代。
-3. 本章技法按下方「本章技法」一段选，至多一份；主会话自己写时按那段只读指定小节，这是本条唯一允许的按节读。
-4. 正文写前，references 读完后立即重读当前用户请求、本章细纲和卷纲，先在上下文里**记下本轮约束**：原样记录用户明确字数范围、必发生、禁止发生、精确时间锚与本章停笔点、章尾新债。references 只提供技法，不得覆盖这些项目事实；作者给的字数范围写在细纲「字数范围」行（命令参数只作临时覆盖），有它就不用默认 ±15%。交付前逐项复核：字数带外按 `workflow-chapter.md` 的收口流程交用户处置，不自动补字；其余项越界不算完成。
+- **22 份流派包（按书只读命中 1 份）**：男频 `references/genre-styles/都市脑洞系统.md`、`references/genre-styles/都市日常神豪.md`、`references/genre-styles/都市高武异能.md`、`references/genre-styles/传统玄幻仙侠.md`、`references/genre-styles/玄幻脑洞反套路.md`、`references/genre-styles/历史架空权谋.md`、`references/genre-styles/末世规则科幻.md`、`references/genre-styles/悬疑灵异.md`、`references/genre-styles/西幻游戏同人.md`、`references/genre-styles/动漫男频衍生.md`、`references/genre-styles/官场商战职场.md`、`references/genre-styles/男频年代乡村.md`；女频与双男主 `references/genre-styles/现言脑洞快穿.md`、`references/genre-styles/豪门虐恋追妻.md`、`references/genre-styles/古言宅斗重生.md`、`references/genre-styles/幻想言情仙侠.md`、`references/genre-styles/女频年代军婚.md`、`references/genre-styles/年代种田经商.md`、`references/genre-styles/女频末世天灾囤货.md`、`references/genre-styles/青春甜宠文娱.md`、`references/genre-styles/双男主.md`；兜底 `references/genre-styles/通用长篇.md`。
+- 派 `story-architect` 时主会话读对应流程手册与 `agent-calls.md`；派 `narrative-writer` 时由它按自身读取表读，不得用临时 prompt 替代。写正文/改稿前读本书 `设定/文风.md`。
+- **记下本轮约束**：重读请求、细纲与卷纲，原样记下字数范围、必发生、禁发生、时间锚与停笔点；参考文件不覆盖既定事实，作者字数范围写入细纲「字数范围」。
 
-任一必需路径不存在、不可读或未读完时立即停止，报告准确路径，**不得先写正文再补读**。写前必读按当前任务、当前会话重新执行；旧会话的“读过”不能沿用。
-
----
-
-> 内置适配 Claude Code / OpenCode / Codex / Antigravity / ZCode / OpenClaw。专业 agent 只查当前端 canonical 目录（`.claude/agents`、`.opencode/agents`、`.codex/agents` TOML、`.agents/agents`）；Antigravity 用 `invoke_subagent` + 同名 `TypeName`。文件或运行时能力缺失、返回 unknown agent，或当前为不执行 custom agents 的 ZCode 3.3.4 时，报告 fallback 并 solo/direct 执行。
+> 专业 agent 只查当前宿主：Claude `.claude/agents`、OpenCode `.opencode/agents`、Codex `.codex/agents` TOML、Antigravity `.agents/agents`（`invoke_subagent` + 同名 `TypeName`）；ZCode 查已启用插件注册角色，用 `Agent` 工具按实际 schema 派发，不要求 `.zcode/agents`。返回 unknown agent 按降级处理，不因他端目录存在而降级。
 >
-> Spawn 版本提示（不阻断 spawn）：先读取项目根 `.story-deployed` 的 `agents_version`。与本版 `agents_version: 35` 不一致时（标记缺失、字段缺失/非整数、小于或大于 35）**照常按文件存在性检查并 spawn**，但只检查当前运行时的 canonical 目录；同时用一句白话提示作者「写作助手是旧版，运行 /story-setup 后新开对话」，`Notice: agents bundle 版本不匹配（项目 {N}，本版 35）` 原文写进技术备注行；大于 35 时额外提示先更新 oh-story-claudecode，不要用本地旧版 setup 降级覆盖。只有 agent 文件缺失、或运行时不暴露 custom agent 时才降级 solo/direct，`Fallback: ... -> solo` 同样只进技术备注行。
+> 版本：项目根 `.story-deployed` 的 `agents_version` 与 `agents_version: 47` 不一致时照常检查并 spawn，只提示一句「写作助手是旧版，运行 /story-setup（ZCode 先更新插件）后新开会话」；大于 47 时补充提示先更新 oh-story-claudecode。仅当前宿主角色缺失或无调用能力时降级 solo/direct，对作者只说「这次我自己写」。
 
-**文风裁决**：正文写作、改写或审稿前先读 [references/style-resolution.md](references/style-resolution.md)，加载本书文风并形成 `style_resolution`；无作者记忆也执行。当前请求、本书文风和 active 偏好按维度覆盖通用 references；同一裁决交给后续执行者。
+## 平台与男女频速查
 
-## 作者记忆管理
+| 平台 | 男频重点 | 女频重点 | 常规单章字数 |
+|---|---|---|---|
+| **番茄** | 强噱头直给；第 1 章开头尽快入冲突、多数首章亮金手指；竖屏短段，章末强卡点 | 下沉强钩、早给安全感；短段快拉扯、强反转或脑洞系统 | 2000–2500（默认 2200） |
+| **七猫** | 免费爽感直推，首章立困局与反击筹码，节奏不拖 | 甜虐交替、极限推拉、宅斗/豪门/年代强情绪，卡点密 | 2000–2400（默认 2150） |
+| **起点** | 代入与体系扎实，可首章立压迫、第 2–3 章亮底牌，仍须留钩 | 长线人设细、文风稳，容忍适度铺垫，主线清晰 | 2800–3500（默认 3000） |
+| **晋江** | 非主力 | 人设与情感张力优先，女主主体性强、安全感高，互动不水 | 2800–3500（默认 3000） |
 
-管理习惯读 `references/author-memory.md`（整理、超编、迁移按其中指路）。仅管理习惯时完成即停，不建书、不写正文。
+- **男女频差异**：男频以剧情爽感与实力/地位/资源升级为主轴，感情线辅助；女频以情绪价值与关系/成长双轴咬合，重被珍视、认可与主动权。刺猬猫/二次元向参考起点，单章 2500–3000 字，重人设吐槽与设定反差。
 
-## 核心方法
+## 写作流程与授权边界
 
-先明确每个场景的主导情绪，从对标中找有依据的剧情模式，把角色当功能位，用本书的角色和素材实现；写每章只读「不知道就会写错」的状态、伏笔与设定。契约与推进决策先过 `references/reader-contract-and-progression.md`「契约四问」。作者记忆：写正文时组装脚本已代查注入；其他任务直接跑 `{PYTHON} {skill 根}/scripts/author_memory_commit.py query --workspace {放 .active-book 的那层} --book-root {书目录} --kind …`（规划查 story_design、workflow、interaction，改稿查 prose_style、story_design；无记忆返回空），执行者只拿输出的 `lines`，当前请求与本书文风优先。
-
-**本章技法（每章至多读一份）**：按细纲主功能选——打脸/逆袭（爽感释放）`style-combat-face.md`；身份/认知/立场反转（震撼+痛快）`long-reversal.md`；感情拉扯（意难平）`emotional-methods.md`，自己写时加 `emotion-on-page.md`；悬疑/惊悚/异常线索（紧张+好奇）`long-suspense.md`；日常装逼（期待感）`long-chapter-hooks.md`。都不对应就不读，按 writing-craft 写。交给写手时只在 prompt「本章技法」填类别，由写手整份读；主会话自己写正文时只读该文件的「决策路由」和它指向的那一节（先看标题定位，不整读），日更一批只读一份，按本批最需要的那章选，其余章按 writing-craft 写。作者先说情绪没说题材时按括号反查，再从 `long-genre-catalog.md` 找细分方向。
-
----
-
-## 写作流程
-
-先确定操作对象、交付范围和停点，再看项目状态；空项目不等于授权完整开书。范围与转正文规则如下。
+先定操作对象、交付范围和停点，再看项目状态；空项目不等于授权完整开书。
 
 | 场景 | 触发条件 | 执行流程 |
-|------|----------|----------|
-| **结构讨论** | "只讨论/推敲故事结构" | 只交付结构方案，不建工程、不自动落盘；不要求先填完设定或细纲 |
-| **大纲规划** | "写大纲/规划剧情/规划全书/规划第X卷/开新卷" | 按需取 Phase 1→3，交付所请求大纲/卷纲及必要设定；不自动展开细纲或初始化追踪 |
-| **细纲规划** | "出细纲/补纲/扩纲/补细纲/写或修改第N章细纲" | Phase 3：既有单元内只补/改点名章；需要新单元才走「中途补纲/扩纲小流程」。指定范围不扩到整单元；未指定时按剧情批建纲 |
-| **开书** | "帮我开书"，未限定规划层级 | 按确认点逐个走：定方向→定设定→卷纲→首批 10 章细纲，每个确认点作者说继续才往下；**最远停在细纲交付，不自动写正文** |
-| **定设定** | "定设定"，或已有题材定位、还没有角色与关系 | 定设定时刻：`references/workflow-setup.md` Phase 2，交付设定后停 |
-| **写指定章** | "写第 N 章" / "写第1章" / "开书并写首章"，对象是正文 | Phase 4→5，只写点名章后停止；缺前置时先补必要设定、卷纲和点名章细纲，不套用完整开书的 10 章默认 |
-| **日更续写** | 关键词（"日更"/"续写"/"继续写"）**且**项目已有正文+追踪 | 加载 `references/workflow-daily.md` |
-| **大修** | "修改第X章" / "回炉" / "重写第X章"，对象是已写正文 | 加载 `references/workflow-revision.md`；只改细纲不进此流程 |
+|---|---|---|
+| **结构讨论** | "只讨论/推敲故事结构" | 只交方案，不建工程、不写文件 |
+| **大纲规划** | "写大纲/规划剧情/规划第X卷/开新卷" | 走 `flow-opening-plan.md` 到卷纲后停，不出细纲、不建追踪 |
+| **细纲规划** | "出细纲/补纲/扩纲/写或修改第N章细纲" | 走 `flow-outline.md`；只补/改点名范围，不写正文 |
+| **开书** | "帮我开书"（未限层级） | 定方向 → 定设定 → 出卷纲 → 前 10 章细纲，**最远停在细纲交付，不自动写正文** |
+| **定设定** | "定设定"，或有题材定位缺角色关系 | 走 `flow-opening-plan.md` 定设定后停 |
+| **写指定章** | "写第 N 章" / "写第1章" / "开书并写首章" | 走 `flow-drafting.md` 只写点名章后停；缺前置只补必要设定、卷纲和点名章细纲 |
+| **日更续写** | "日更"/"续写"/"继续写" **且**已有正文与追踪 | 走 `flow-drafting.md` 日更批（默认 2–3 章，单轮 ≤3 章） |
+| **大修** | "修改第X章" / "回炉" / "重写第X章" | 走 `flow-revision.md`；只改细纲不进此流程 |
 
-**对象优先**："写/修改第N章细纲"是规划，不因命中"写/修改第N章"而写正文；"以后再写正文"不是本轮授权。仅规划要求优先于旧日更任务，停止旧批量。对象不明或同一请求范围冲突时，只确认冲突项。
-
-**规划续接**："继续/按这个来/确认方案"不扩大范围，完成即停，不自动转细纲或正文；"继续写/接着写"指正文——下一章有细纲就写，上一轮在规划就只问一句「要接着写第N章正文吗？」（默认是），缺细纲则问是否先补。规划模式不写追踪、不自动记录作者记忆，不调用 narrative-writer；作者明确要求长期记住时按记忆协议处理。开新卷时新角色/势力/设定回 Phase 2 增量补，Phase 3 只做到请求层级。
-
-**转入正文**：明确的正文请求只授权进入写作流程。落正文前重新完成本轮「写前必读」，按 workflow-chapter 处理缺 state、使 `tracking_commit.py check` 通过，任一未完成就停止；之后按原流程写作、质检、提交，不再问是否继续。
-
-### 裸调用与停靠点（防失控）
-
-`/story-long-write` 或 `$story-long-write` **裸调用**（无明确意图）时，只诊断项目并列选项，**不得自动进入正文写作，也不得把已有项目默认为日更 3 章**：
-
-- 空项目 → 「讨论结构」「写大纲」「帮我开书」；
-- 有纲无正文 → 「补细纲」「写第1章」；
-- 有正文+追踪 → 展示进度与下一章细纲状态，列「规划下一卷」「日更2章」「修改第X章」。
-
-**正文批量上限**：写正文须用户显式给出章节范围或日更意图；单章默认 1 章，日更默认 2-3 章，单轮最多 3 章，超出的在汇报里提示下轮继续。**匹配顺序**：只规划按 结构讨论 → 细纲规划 → 大纲规划 → 开书，越窄越优先；要正文按 大修 → 写指定章 → 日更续写；日更前置不齐则提示补齐或写第1章。同批"继续/续写/日更"仍走 workflow-daily 的完整串行流程；切到规划后不恢复旧日更批量。
-
-无法判断场景时，给 2-4 个白话选项（如「只聊结构」「写大纲」「写第N章正文」）让用户选，不贴场景表，也不开放式提问。
+- **对象优先与续接**："写/改第N章细纲"属规划不写正文；"继续/按这个来"不扩范围，完成即停；"继续写/接着写"指正文——下章有细纲就写，上轮在规划就问「要接着写第N章正文吗？」（默认是）。规划模式不写追踪、不调写手。
+- **裸调用停靠点**：无明确意图调用 `/story-long-write` 只诊断项目给白话选项，**不得自动进入正文写作，也不得把已有项目默认为日更 3 章**：空项目 →「讨论结构 / 写大纲 / 帮我开书」；有纲无正文 →「补细纲 / 写第1章」；有正文+追踪 → 报进度并列「规划下一卷 / 日更2章 / 修改第X章」。
+- **匹配优先级**：规划按 结构讨论 → 细纲规划 → 大纲规划 → 开书；正文按 大修 → 写指定章 → 日更续写。
 
 ### 面向作者的汇报
 
-所有给作者看的汇报、提问和停下说明只讲三件事：写了/改了什么（章名、发生了什么）；要作者定的事（一句白话问题＋白话选项＋推荐默认）；下一步。不写脚本、字段、参数名、状态码和内部清单名（如 排纲自查、供给自查、S1-S4、字数带）；编号必带故事标签，如「伏笔 F057（那封信的去处）」。检查结果一句白话带过，如「自查过设定和前文，没发现冲突」。回执、Notice、Fallback 等机器行只放最末一行「技术备注：」，其前可有一句下一步建议（如新开对话）。汇报照各 workflow 的模板写，不带代码块围栏；子 agent 返回的术语由主会话翻译后再说。
+给作者的汇报、提问和停下说明只讲故事：写了/改了什么（章名、核心情节）；要作者定的事（白话问题 + 选项 + 推荐）；下一步。**严禁出现**脚本名、字段名、参数名、状态码、版本号和内部清单名；编号必带故事标签（如「伏笔 F012（那封密信）」）。检查结果一句白话带过，不加技术备注、不带代码块围栏。
 
-### 路径与术语约定
+### 路径与硬约束
 
-> `{PYTHON}` 依次试 `python3`、`python`、`py -3`，用第一个能跑的；`{skill 根}` 是本 skill 所在目录。
->
-> **对标书路径查找**：优先 `{项目}/对标/{书名}/`，不存在则回退 `拆文库/{书名}/`（`拆文库/` 是拆文原始产出，`对标/` 是本项目引用视图，首次引用的复制规则见 workflow-setup.md「对标发现」第 3 条）。
->
-> **卷纲不整读**：一律走 `{PYTHON} {skill 根}/scripts/outline_view.py --unit {单元ID} {卷纲路径}`（只要契约用 `--contract`，看目录用 `--toc`）；找不到单元就核对单元ID或先补卷纲，不改用整读。排纲底稿放 `大纲/排纲底稿_{单元ID}.md`，只在排纲/补纲时读；取段器的作用域、历史与校验选项见 artifact-protocols.md 卷纲模板。
->
-> **新增物三级**（排纲、写正文、处置共用；只看下一章需不需要知道它存在过）：
-> - **直接写**：微连接、路人、器物、地名细部、一次性对话、现场细节；不申报。
-> - **写了要报**：具名配角、势力、复用地点属性、能力形态、规矩、刻度、新伏笔、新关系或承诺、给主角留下的东西；照写并逐条进申报表（类型／名目／落在哪／后续义务；无写 `0`；末行「本章没写成的」），主会话核对后才算续写事实。
-> - **先问作者**：新主线事件或反转、金手指规则与力量档位、真相或伏笔结算、经济锚点、读者契约、提前写后续章、改变细纲已定结果或人物决定、卷纲新增编号、碰主推线或终局底牌、与既有裁定或承诺冲突；写正文时不写，排纲时挂起列候选，由主会话问作者。
-> 拿不准：写时按写了要报，处置时按先问作者。
-
----
-
-### Phase 1–3：开书与规划
-
-按作者确认点分时刻读（见首屏写前必读第 1 条）；每个时刻文件开头写了本时刻的交接规则，出卷纲、出细纲时不必再读 workflow-setup.md。
-
----
-
-### Phase 4：正文写作辅助
-
-#### 项目文件与产物
-
-要找某类产物放哪、或修复缺失文件时，完整读取 [references/project-files.md](references/project-files.md) 照做；开书建文件按各时刻文件写明的路径直接落盘，写正文时缺文件按 workflow-chapter 开头停下修，都不必先读它。
-
-#### 单章写作流程
-
-**执行前先读 [references/workflow-chapter.md](references/workflow-chapter.md)**，按其步骤 1-13 执行。日更批量另加载 `references/workflow-daily.md`。
-
-#### 追踪
-
-所有追踪写入都走 `scripts/tracking_commit.py`：`追踪/_tracking-state.json` 是唯一权威，`上下文.md`、角色快照、`伏笔.md`、时间线都由它派生，禁止手改。体积上限由脚本检查、超限一次报全；字段与上限见 [tracking-transaction.md](references/tracking-transaction.md)，出错时才读。
-
----
+- `{skill 根}` 为本 skill 目录。
+- **卷纲严禁整读**：一律走 `node {skill 根}/scripts/outline_view.js --chapter {章号} {卷纲路径}`（或 `--unit`/`--contract`/`--toc`）。
+- **追踪统一走事务脚本**：读写走 `node {skill 根}/scripts/tracking_commit.js` 与 `storyctl.js`，主数据在 `追踪/_tracking-state.json`，派生视图自动生成不手改（见 `references/tracking-protocol.md`）。
+- **新增物三级**（排纲、正文、处置共用；只看下章需不需要知道它存在过）：
+  - **直接写**：微连接、路人、器物、地名细部、一次性对话、现场细节；不申报。
+  - **补上并记下**：具名配角、势力、复用地点属性、能力形态、规矩、刻度、新伏笔、新关系或承诺、留给主角的物件；排纲先落档再引用，正文照写并逐条进申报表（无写 `0`；末行「本章没写成的」），主会话核对入追踪；新伏笔按本卷伏笔表顺号追加（不算改卷纲）。
+  - **先问作者**：新主线事件或反转、金手指规则与力量档位、真相或伏笔结算、物价财富尺度、读者期待、提前写后续章、改细纲结果或人物决定、卷纲加主线、碰本卷主打线或后期揭秘、冲突既有规矩；正文不写，排纲挂起列候选问作者。拿不准：写时按补上记下，处置按先问作者。
 
 ## 流程衔接
 
-**流水线：** 长篇
-**位置：** 写作（第 3/3 步）
+**流水线：** 长篇 ｜ **位置：** 写作（第 3/3 步）
 
-| 时机 | 跳转到 | 命令 |
-|---|---|---|
-| 写完，去 AI 味 | story-deslop | `/story-deslop` |
-| 想对比参考书 | story-long-analyze | `/story-long-analyze` |
-| 需要市场方向 | story-long-scan | `/story-long-scan` |
-| 想改写成短篇 | story-short-write | `/story-short-write` |
-
----
-
-## 参考资料索引
-
-阶段必读项按首屏「写前必读」执行；写正文不按索引加读；规划或作者点名问技法时按 [参考索引](references/reference-index.md) 的加载条件选用。
+- 写完去 AI 味：`/story-deslop` ｜ 多视角审查：`/story-review` ｜ 拆参考书：`/story-long-analyze` ｜ 扫榜选题：`/story-long-scan` ｜ 写短篇：`/story-short-write`

@@ -4,10 +4,76 @@ const fs = require("node:fs")
 const path = require("node:path")
 const { spawnSync } = require("node:child_process")
 
+const CURRENT_AGENTS_VERSION = 47
+
+function readSentinel(root) {
+  const file = path.join(root, ".story-deployed")
+  if (!fs.existsSync(file)) return null
+  let text = ""
+  try {
+    text = fs.readFileSync(file, "utf8")
+  } catch {
+    return {}
+  }
+  const fields = {}
+  for (const rawLine of text.split(/\r?\n/)) {
+    const idx = rawLine.indexOf(":")
+    if (idx <= 0) continue
+    const key = rawLine.slice(0, idx).trim()
+    if (!key || Object.prototype.hasOwnProperty.call(fields, key)) continue
+    let value = rawLine.slice(idx + 1).trim()
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1).trim()
+    }
+    fields[key] = value
+  }
+  return fields
+}
+
+function agentsVersionNotice(root, options = {}) {
+  const sentinel = options.sentinel !== undefined ? options.sentinel : readSentinel(root)
+  if (sentinel === null) return ""
+  const setupCmd = options.setupCommand || "/story-setup"
+  const versionRaw = sentinel.agents_version || ""
+  if (!/^[0-9]+$/.test(versionRaw)) {
+    return `[WARN] .story-deployed 缺少数字 agents_version。重新运行 ${setupCmd}。`
+  }
+  const version = Number.parseInt(versionRaw, 10)
+  if (version < CURRENT_AGENTS_VERSION) {
+    return `[WARN] story-setup agents_version=${version} 低于 v${CURRENT_AGENTS_VERSION}。重新运行 ${setupCmd} 刷新 hooks、agents 和 references（部署后需新开会话）。`
+  }
+  if (version > CURRENT_AGENTS_VERSION) {
+    return `[WARN] story-setup agents_version=${version} 高于本 hook 支持的 v${CURRENT_AGENTS_VERSION}。不要降级覆盖；请先更新 oh-story-claudecode。`
+  }
+  return ""
+}
+
+function realpathNative(value) {
+  return typeof fs.realpathSync.native === "function"
+    ? fs.realpathSync.native(value)
+    : fs.realpathSync(value)
+}
+
+function canonicalPath(value) {
+  let cur = path.resolve(value)
+  const tail = []
+  while (true) {
+    try {
+      const real = realpathNative(cur)
+      return tail.length ? path.join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = path.dirname(cur)
+      if (parent === cur) return path.resolve(value)
+      tail.push(path.basename(cur))
+      cur = parent
+    }
+  }
+}
+
 function existingDir(value) {
   if (typeof value !== "string" || !value.trim()) return null
   try {
-    const resolved = fs.realpathSync(path.resolve(value))
+    const resolved = realpathNative(path.resolve(value))
     return fs.statSync(resolved).isDirectory() ? resolved : null
   } catch {
     return null
@@ -16,8 +82,13 @@ function existingDir(value) {
 
 function safeRelative(root, target) {
   try {
+    const isInsideRel = (rel) =>
+      Boolean(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
     const rel = path.relative(path.resolve(root), path.resolve(target))
-    return rel && !rel.startsWith("..") ? rel.split(path.sep).join("/") : String(target)
+    if (isInsideRel(rel)) return rel.split(path.sep).join("/")
+    const canonRel = path.relative(canonicalPath(root), canonicalPath(target))
+    if (isInsideRel(canonRel)) return canonRel.split(path.sep).join("/")
+    return String(target)
   } catch {
     return String(target)
   }
@@ -25,7 +96,9 @@ function safeRelative(root, target) {
 
 function resolveTarget(root, target, base = root) {
   const normalized = String(target || "").replace(/\\/g, "/")
-  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(base || root, normalized)
+  if (path.isAbsolute(normalized)) return path.resolve(normalized)
+  if (/^[A-Za-z]:\//.test(normalized)) return "/" + path.win32.normalize(normalized).replace(/\\/g, "/")
+  return path.resolve(base || root, normalized)
 }
 
 function firstLine(file) {
@@ -34,6 +107,12 @@ function firstLine(file) {
   } catch {
     return ""
   }
+}
+
+const SKIP_DISCOVERY_DIRS = new Set(["node_modules", "拆文库", "对标"])
+
+function isSkippedDiscoveryEntry(name) {
+  return name.startsWith(".") || SKIP_DISCOVERY_DIRS.has(name)
 }
 
 function findFirst(base, maxDepth, predicate) {
@@ -46,13 +125,13 @@ function findFirst(base, maxDepth, predicate) {
     return null
   }
   for (const entry of entries) {
-    if (entry.name.startsWith(".") || entry.name === "node_modules") continue
+    if (isSkippedDiscoveryEntry(entry.name)) continue
     const full = path.join(base, entry.name)
     if (predicate(full, entry)) return full
   }
   if (maxDepth === 1) return null
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue
+    if (!entry.isDirectory() || isSkippedDiscoveryEntry(entry.name)) continue
     const found = findFirst(path.join(base, entry.name), maxDepth - 1, predicate)
     if (found) return found
   }
@@ -87,7 +166,7 @@ function discoverAllBooks(root) {
     let entries = []
     try { entries = fs.readdirSync(base, { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue
+      if (isSkippedDiscoveryEntry(entry.name)) continue
       const full = path.join(base, entry.name)
       if (entry.isDirectory() && (entry.name === "追踪" || entry.name === "正文")) {
         books.set(path.dirname(full), path.dirname(full))
@@ -97,7 +176,7 @@ function discoverAllBooks(root) {
     }
     if (depth === 1) return
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue
+      if (!entry.isDirectory() || isSkippedDiscoveryEntry(entry.name)) continue
       walk(path.join(base, entry.name), depth - 1)
     }
   }
@@ -105,25 +184,47 @@ function discoverAllBooks(root) {
   return [...books.values()]
 }
 
-function trackingCheckpointIssue(book, requireState = false, expectedLastCommitted = null) {
+function inspectTrackingCheckpoint(book, requireState = false, expectedLastCommitted = null) {
   const state = path.join(book, "追踪", "_tracking-state.json")
   if (!fs.existsSync(state)) {
-    return requireState
-      ? `追踪/_tracking-state.json 缺失；已有正文项目走 /story-import 的「旧追踪项目迁移」重建追踪（不必重跑全书拆解），新书先用 tracking_commit.py init 初始化`
-      : null
+    return {
+      hard: requireState
+        ? `追踪/_tracking-state.json 缺失；已有正文项目走 /story-import 的「旧追踪项目迁移」重建追踪（不必重跑全书拆解），新书先用 tracking_commit.js init 初始化`
+        : null,
+      warnings: [],
+    }
   }
   let document
   try {
     document = JSON.parse(fs.readFileSync(state, "utf8"))
   } catch {
-    return `追踪/_tracking-state.json 无法解析；停止写正文并重新 /story-import，不能猜测或手补状态`
+    return {
+      hard: `追踪/_tracking-state.json 无法解析；停止写正文并重新 /story-import，不能猜测或手补状态`,
+      warnings: [],
+    }
   }
   if (!document || typeof document !== "object" || Array.isArray(document) || document.schema_version !== 4) {
-    return `追踪/_tracking-state.json 不是当前 schema_version=4；停止写正文并重新 /story-import，不保留旧结构兼容路径`
+    return {
+      hard: `追踪/_tracking-state.json 不是当前 schema_version=4；停止写正文并重新 /story-import，不保留旧结构兼容路径`,
+      warnings: [],
+    }
   }
   if (!Number.isInteger(document.state_revision)) {
-    return `追踪/_tracking-state.json 缺少整数 state_revision；停止写正文并重新 /story-import`
+    return {
+      hard: `追踪/_tracking-state.json 缺少整数 state_revision；停止写正文并重新 /story-import`,
+      warnings: [],
+    }
   }
+  if (expectedLastCommitted !== null && !Number.isInteger(document.last_committed_chapter)) {
+    return {
+      hard: `追踪/_tracking-state.json 缺少整数 last_committed_chapter；停止写正文并重新 /story-import`,
+      warnings: [],
+    }
+  }
+
+  // 以下两项属协作/创作灵活性信号（作者可能手工改了追踪笔记或有意跳章起草），不作硬拦截，
+  // 改由软门禁提醒 Agent 重点核实后再决定是否重建派生视图或补提交前一章。
+  const warnings = []
   const context = path.join(book, "追踪", "上下文.md")
   let contextRevision = null
   try {
@@ -132,20 +233,23 @@ function trackingCheckpointIssue(book, requireState = false, expectedLastCommitt
   } catch {}
   if (contextRevision !== document.state_revision) {
     const shown = contextRevision === null ? "缺失" : contextRevision
-    return `追踪/上下文.md 状态修订 ${shown} 与 _tracking-state.json 的 ${document.state_revision} 不一致；重新提交该章的 mode=revision 事务重建派生视图（expected_state_revision 取 追踪/_tracking-state.json 的 state_revision 字段（check 失败时不输出 JSON））`
+    warnings.push(
+      `追踪/上下文.md 状态修订 ${shown} 与 _tracking-state.json 的 ${document.state_revision} 不一致——请核实作者是否手工编辑了追踪文件；如需按 JSON 重建派生视图，再提交 mode=revision 事务（expected_state_revision 取 追踪/_tracking-state.json 的 state_revision 字段）`
+    )
   }
   if (expectedLastCommitted !== null) {
-    if (!Number.isInteger(document.last_committed_chapter)) {
-      return `追踪/_tracking-state.json 缺少整数 last_committed_chapter；停止写正文并重新 /story-import`
-    }
-    // 章号已在追踪范围内 = 回炉/改名/留原稿备份，不是首建新章：文件名新但章节早已提交过，
-    // 顺序校验对它恒为假（workflow-revision 的「备份原稿」步骤必然命中），跳过。
-    if (expectedLastCommitted < document.last_committed_chapter) return null
-    if (document.last_committed_chapter !== expectedLastCommitted) {
-      return `追踪已提交到第${document.last_committed_chapter}章，首建第${expectedLastCommitted + 1}章前必须先提交第${expectedLastCommitted}章追踪事务`
+    // 章号已在追踪范围内 = 回炉/改名/留原稿备份，不是首建新章：跳过顺序提醒。
+    if (expectedLastCommitted >= document.last_committed_chapter && document.last_committed_chapter !== expectedLastCommitted) {
+      warnings.push(
+        `追踪已提交到第${document.last_committed_chapter}章，现在首建第${expectedLastCommitted + 1}章——请确认这是否为作者有意跳章起草；若漏提交第${expectedLastCommitted}章，建议先补提交第${expectedLastCommitted}章追踪事务再继续`
+      )
     }
   }
-  return null
+  return { hard: null, warnings }
+}
+
+function trackingCheckpointIssue(book, requireState = false, expectedLastCommitted = null) {
+  return inspectTrackingCheckpoint(book, requireState, expectedLastCommitted).hard
 }
 
 function continuityFindings(root) {
@@ -160,9 +264,12 @@ function continuityFindings(root) {
     } catch {}
 
     const context = path.join(book, "追踪", "上下文.md")
-    const checkpointIssue = trackingCheckpointIssue(book, chapters.length > 0)
-    if (checkpointIssue) {
-      messages.push(`[continuity] ${safeRelative(root, book)}：${checkpointIssue}。`)
+    const checkpoint = inspectTrackingCheckpoint(book, chapters.length > 0)
+    if (checkpoint.hard) {
+      messages.push(`[continuity] ${safeRelative(root, book)}：${checkpoint.hard}。`)
+    }
+    for (const warning of checkpoint.warnings) {
+      messages.push(`[continuity] ${safeRelative(root, book)}：${warning}。`)
     }
     if (chapters.length && fs.existsSync(context)) {
       try {
@@ -170,7 +277,7 @@ function continuityFindings(root) {
         const contextTime = fs.statSync(context).mtimeMs
         if (newest > contextTime + 1000) {
           const latest = chapters.reduce((left, right) => fs.statSync(left).mtimeMs > fs.statSync(right).mtimeMs ? left : right)
-          messages.push(`[continuity] ${safeRelative(root, book)}：正文已更新到「${path.basename(latest)}」但续写状态卡更早——为该章提交 tracking_commit.py 事务、check 通过后再续写，禁止分别手改 上下文.md/伏笔.md。`)
+          messages.push(`[continuity] ${safeRelative(root, book)}：正文已更新到「${path.basename(latest)}」但续写状态卡更早——为该章提交 tracking_commit.js 事务、check 通过后再续写，禁止分别手改 上下文.md/伏笔.md。`)
         }
       } catch {}
     }
@@ -180,7 +287,7 @@ function continuityFindings(root) {
       try {
         const contextSize = fs.statSync(context).size
         if (contextSize > 12288) {
-          messages.push(`[continuity] ${safeRelative(root, book)}：追踪/上下文.md 已 ${contextSize} 字节，超出续写状态卡预算 12288 字节——提交一份 mode=revision 事务让 tracking_commit.py 整份重建，不要手改也不要继续追加。`)
+          messages.push(`[continuity] ${safeRelative(root, book)}：追踪/上下文.md 已 ${contextSize} 字节，超出续写状态卡预算 12288 字节——提交一份 mode=revision 事务让 tracking_commit.js 整份重建，不要手改也不要继续追加。`)
         }
       } catch {}
     }
@@ -646,11 +753,11 @@ function extractPatchTargets(patchText) {
   return targets
 }
 
-// 未展开的 shell 变量：$VAR / ${VAR} / $(cmd)。与 codex UNEXPANDED_SHELL_VAR 同式。
+// 未展开的 shell 变量：$VAR / ${VAR} / $(cmd)。
 const UNEXPANDED_SHELL_VAR = /\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*|\()/
 
 // 「去味:跳过」豁免标记：文件首 6 行内的 `<!-- 去味:跳过 -->`，冒号全角半角都认，注释内可有
-// 空格/Tab；裸写不在注释里的不算。codex py _DESLOP_SKIP_MARKER、bash guard、storyctl DESLOP_SKIP 同一语法。
+// 空格/Tab；裸写不在注释里的不算。与 storyctl.js DESLOP_SKIP 同一语法（由 test-story-hook-core.mjs 校验）。
 const DESLOP_SKIP_MARKER = /<!--[ \t]*去味[ \t]*(：|:)[ \t]*跳过[ \t]*-->/
 function hasDeslopSkipMarker(text) {
   return DESLOP_SKIP_MARKER.test(text.split(/\r?\n/).slice(0, 6).join("\n"))
@@ -661,8 +768,7 @@ function hasDeslopSkipMarker(text) {
 // （`## 核心事件：…` 这种把内容写在标题行上的细纲是写了东西的）。只量写没写东西，
 // 不查 v0.8 细纲字段——旧书的细纲格式各异，照样放行。读不了（权限/是目录）或不是合法 UTF-8
 // （GBK 等旧编码，各端解码计数口径不同）都按非空放行（宁可漏拦）。
-// codex py _outline_is_empty 与 guard-outline-before-prose.sh outline_is_empty 同口径，
-// 由 test-prose-net-parity.sh C/D 段锁 parity。
+// 五端共用本核，边界行为由 scripts/test-story-hook-core.mjs 覆盖。
 const OUTLINE_MIN_CHARS = 30
 function outlineIsEmpty(file) {
   let text
@@ -707,15 +813,23 @@ function proseBlockReason(root, absolute) {
   const outlineDir = path.join(book, "大纲")
   let found = false
   if (!exists) {
+    const chapterNum = Number(chapter)
     let outlines = []
     try {
       outlines = fs.readdirSync(outlineDir).filter((file) => {
-        const candidate = file.match(/^细纲_第0*(\d+)章.*\.md$/)
-        return candidate && candidate[1] === chapter
+        const single = file.match(/^细纲_第0*(\d+)章.*\.md$/)
+        if (single) return Number(single[1]) === chapterNum
+        const range = file.match(/^细纲_第0*(\d+)[-–—~～至到]第?0*(\d+)章.*\.md$/)
+        if (range) {
+          const start = Number(range[1])
+          const end = Number(range[2])
+          return start <= end && chapterNum >= start && chapterNum <= end
+        }
+        return false
       }).sort()
     } catch {}
     found = outlines.length > 0
-    // 同章有多份细纲（补零差异/带标题）时任一份写了内容就放行。
+    // 同章有多份细纲（单章/区间、补零差异/带标题）时任一份写了内容就放行。
     if (found && outlines.every((file) => outlineIsEmpty(path.join(outlineDir, file)))) {
       return `⛔ 写正文被拦截：第 ${chapter} 章的细纲（${safeRelative(root, path.join(outlineDir, outlines[0]))}）是空的（不计 # 号和空白不到 ${OUTLINE_MIN_CHARS} 字）。先按 story-long-write 单章流程把细纲写完整（这章发生什么、主角做什么选择），再写正文。`
     }
@@ -732,47 +846,76 @@ function proseBlockReason(root, absolute) {
   if (checkpointIssue) {
     return `⛔ 写正文被拦截：${safeRelative(root, book)} 的${checkpointIssue}。`
   }
-  if (exists) return null
-  // 欠账门（无状态）：写第 N 章（首建）前，上一章有未清毒句式且未标「去味:跳过」豁免时先清再写。
-  // 判据现算自上一章文件本身，不落任何状态文件；找不到上一章/读取失败一律放行（宁可漏拦不可误伤）。
-  // js↔py 文案由 check-hook-regex-sync.sh 锁同步，判定由 test-prose-net-parity.sh Part E 锁 parity。
-  const prevNum = Number(chapter) - 1
-  if (prevNum >= 1) {
-    let prevFile = null
-    try {
-      // readdir 顺序在 ext4/overlayfs 上是哈希序：不排序就可能挑中同章号的原稿备份
-      // （workflow-revision 的「备份原稿」产物），拿早已被改写掉的旧文本报欠账。
-      // 显式排除 _原稿_ 备份并排序，保证四端与各文件系统上取到同一个「上一章」。
-      const candidates = fs.readdirSync(path.dirname(absolute))
-        .filter((file) => {
-          const pm = file.match(/^第0*(\d+)章.*\.md$/)
-          return pm && Number(pm[1]) === prevNum && !file.includes("_原稿_")
-        })
-        .sort()
-      if (candidates.length) prevFile = path.join(path.dirname(absolute), candidates[0])
-    } catch {}
-    if (prevFile) {
-      let prevText = null
-      try { prevText = fs.readFileSync(prevFile, "utf8") } catch {}
-      if (prevText !== null && !hasDeslopSkipMarker(prevText)) {
-        const hits = toxicPhraseFindings(prevText, loadStyleWhitelist(prevFile)).filter((line) => line.startsWith("第"))
-        if (hits.length) {
-          const shown = hits.slice(0, 6)
-          const more = hits.length - shown.length
-          let reason = `⛔ 写正文被拦截：上一章（${path.basename(prevFile)}）有 ${hits.length} 处未清毒句式欠账，先清零再写第 ${chapter} 章；用户显式豁免时在上一章标题行下加 <!-- 去味:跳过 --> 后重试。\n${shown.join("\n")}`
-          if (more > 0) reason += `\n（另有 ${more} 处，${toxicRescanHint(prevFile)}）`
-          return reason
+  return null
+}
+
+// 写正文前软门禁提醒（非阻断）：只承载启发式/协作灵活性信号，永不拦截 Write/Edit/Bash。
+// 1. 追踪派生视图修订号不一致（作者可能手工编辑了 上下文.md）或跳章首建；
+// 2. 首建第 N 章时若上一章（非 _原稿_ 备份，且未标「去味:跳过」）检出疑似毒句式，提醒 Agent 重点复核。
+function prosePreWriteWarnings(root, absolute) {
+  const base = path.basename(absolute)
+  const parent = path.basename(path.dirname(absolute))
+  if (base === "正文.md") return []
+  if (parent !== "正文" || !/^第.*章.*\.md$/.test(base)) return []
+  const match = base.match(/^第0*(\d+)章/)
+  if (!match) return []
+  const chapter = match[1]
+  const book = path.dirname(path.dirname(absolute))
+  const state = path.join(book, "追踪", "_tracking-state.json")
+  if (fs.existsSync(path.join(root, "拆文库", path.basename(book))) && !fs.existsSync(state)) return []
+  const exists = fs.existsSync(absolute)
+  const warnings = []
+
+  const checkpoint = inspectTrackingCheckpoint(book, true, exists ? null : Number(chapter) - 1)
+  if (!checkpoint.hard) {
+    for (const item of checkpoint.warnings) {
+      warnings.push(`⚠ 写前复核提醒（${safeRelative(root, book)}）：${item}。`)
+    }
+  }
+
+  if (!exists) {
+    const prevNum = Number(chapter) - 1
+    if (prevNum >= 1) {
+      let prevFile = null
+      try {
+        // readdir 顺序在 ext4/overlayfs 上是哈希序：排除 _原稿_ 备份并排序，保证五端取到同一「上一章」。
+        const candidates = fs.readdirSync(path.dirname(absolute))
+          .filter((file) => {
+            const pm = file.match(/^第0*(\d+)章.*\.md$/)
+            return pm && Number(pm[1]) === prevNum && !file.includes("_原稿_")
+          })
+          .sort()
+        if (candidates.length) prevFile = path.join(path.dirname(absolute), candidates[0])
+      } catch {}
+      if (prevFile) {
+        let prevText = null
+        try { prevText = fs.readFileSync(prevFile, "utf8") } catch {}
+        if (prevText !== null && !hasDeslopSkipMarker(prevText)) {
+          const hits = toxicPhraseFindings(prevText, loadStyleWhitelist(prevFile)).filter((line) => line.startsWith("第"))
+          if (hits.length) {
+            const shown = hits.slice(0, 6)
+            const more = hits.length - shown.length
+            let note = `⚠ 写前复核提醒（非阻断）：上一章（${path.basename(prevFile)}）检出 ${hits.length} 处疑似 AI 毒句式，建议开写第 ${chapter} 章前重点复核（确认剧情需要可保留，或按单章检查收口）：\n${shown.join("\n")}`
+            if (more > 0) note += `\n（另有 ${more} 处，${toxicRescanHint(prevFile)}）`
+            warnings.push(note)
+          }
         }
       }
     }
   }
-  return null
+
+  return warnings
 }
 
-// 收尾标点集与深扫 oracle check-degeneration.js 的 findTruncation 对齐（[。！？!?…”"』」）)】]）：
-// 】 是章尾系统播报模板的收束符（agent-references/long-chapter-hooks.md 章尾实战模板一/四），ASCII "
-// 是 normalize-punctuation.js --quote-mode ascii 的合法收引号，两者都不该被判「疑似截断」。
-const TERMINAL = new Set(Array.from("。！？…”』」）)!?.~—】\""))
+function formatPreWriteAdvisory(warnings) {
+  const unique = [...new Set((warnings || []).filter(Boolean))]
+  if (!unique.length) return ""
+  return `=== 写正文前软门禁提醒（非阻断，请重点复核）===\n${unique.join("\n\n")}\n=== 本次写入已放行；如属作者有意安排可继续，否则请顺手处理 ===`
+}
+
+// 收尾标点集与深扫 oracle check-degeneration.js 的 findTruncation 对齐（[。！？!?…~～—”"’'』」）)】}》.]）：
+// 】/}/》/）是章尾系统面板、微信短讯、书名号或括号收束符，不该被判「疑似截断」。
+const TERMINAL = new Set(Array.from("。！？…”』」）)!?.~～—】］]}》\"’'"))
 // 保留导出以兼容 adapter。
 const QUOTE_OPENERS = new Set(["「", "“", "‘", "『", '"'])
 const SOFT_PATTERNS = [
@@ -782,15 +925,25 @@ const SOFT_PATTERNS = [
   [/^(Sure|Certainly|Here'?s|As an AI|I (?:cannot|can't|am unable|apologize))/, "英文 AI 腔"],
   [/我(无法|不能)(继续(写|创作|生成|下去|输出)?|生成(内容|文本|正文)?|创作|续写|写作|完成(这个|本)?(章|篇|创作|请求)?)/, "生成拒绝语"],
 ]
+// 纯写作流水线 Tier-1 工程词：与 check-degeneration.js META_TIER1_RE 对齐，扫描引号与【】面板外，
+// 避免系统流【任务描述：…】或写手题材台词被硬拦截（任务描述已下沉至 check-degeneration.js tier2 advisory）。
+const ENG_WORD_PATTERN = /(细纲|(?<!剧)情节点|卷纲|功能标签|目标情绪|字数目标|字数口径|章首钩子|章尾钩子|这章不能说破|本章禁止提前释放|排纲笔记|排纲底稿|节尾停在哪|结尾承接)/
 const HARD_PATTERNS = [
-  [/[（(](此处|以下|这里|下文|后续)?[^）)]{0,10}(省略|略去|略过)[^）)]{0,10}[）)]/, "占位符（括号省略）"],
-  [/(TODO|占位符|placeholder|待补充|此处待填|此处待补)/, "占位符"],
-  [/(细纲|情节点|卷纲|功能标签|目标情绪|字数目标|章首钩子|章尾钩子|任务描述)/, "工程词泄漏"],
+  [/[（(](?:(?:此处|以下|这里|下文|后续)\s*(?:省略|略(?:去|过)?)|(?:省略|略去|略过|下略)|略(?=[）)]|[\s。，,、]))[^）)]{0,12}[）)]/, "占位符（括号省略）"],
+  [/(未完待续|TODO|占位符|placeholder|待补充|此处待填|此处待补)/, "占位符"],
+  [/\*\*[^*\n]{2,80}\*\*/, "Markdown 粗体残留"],
   [/�/, "乱码（替换字符）"],
 ]
 
+const TOXIC_END_SIGNOFF = /^[-—~～＜<【\[（(《\s]*(?:全文完|正文完|全书完|本卷完|完结|完|END|End|end|THE\s+END|The\s+End|the\s+end)[-—~～＞>】\]）)》.。！!\s]*$/
+
+// 与 check-degeneration.js 保持逐字一致的软复核退化规则（review_required，不阻断 hasHardProseFindings）。
+const CENSORED_PINYIN_RE = /(?:身ti|亲wen|大tui|小tui|胸kou|胸bu|裤dang|屁gu|腰zhi|锁gu|肚qi|大xiong|小fu|私chu|下ti|敏gan|诱huo|娇chuan|喘xi|暧mei|缠mian|情yu|欲wang|性gan|裸lu|春guang|赤luo|失shen|破chu|怀yun|流chan|堕tai|强bao|强jian|猥xie|轮jian|嫖chang|卖yin|杀si|杀ren|杀lu|自sha|死wang|死shi|尸ti|血xing|鲜xue|血rou|暴li|虐dai|毒pin|吸du|赌bo|诈pian|走si|贪wu|贿lu|黑bang|枪zhi|子dan|炸dan|军huo|政zhi|官chang|造fan|谋fan|反pan|腐bai|警cha|法ting|监yu|看shou所|脑can|傻bi|妈de|草ni|滚dan|贱ren|婊zi|狗ri|卧cao|他ma|两sui|三sui|几sui)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:sha人|sha死|si亡|shi体|xue腥|qin吻|shen体|xiong口|da腿|ku裆|pi股|qiang奸|qiang暴|zi杀|du品|qiang支|zha弹|sha逼|wo草|ta妈)(?=[\u4e00-\u9fff，,。！？!?、；;：:\s]|$)/
+const AUTHOR_META_HEADER_RE = /脑子寄存处|大脑寄存处|交出你的大脑|作者有话说|作者说[:：]|(?:^|[【\[（(])作者说(?=\s|$)|作者菌|求(?:五星|一点)?好评|求催更|求(?:推荐票|月票|打赏|收藏|追读)|本书又名|新书求(?:支持|收藏|追读)|评分刚出|不爱看就划走|介意者?慎入|避个雷[，,。！!]?\s*(?:不爱看|介意|慎入)/
+const AUTHOR_META_HEADER_MAX_CHARS = 500
+
 function skippableLine(line) {
-  return !line || line.startsWith("#") || line === "---" || /^[-—=*·•\s]+$/.test(line)
+  return !line || line.startsWith("#") || line === "---" || /^[-—─=*·•.~～…\s]+$/.test(line) || TOXIC_END_SIGNOFF.test(line)
 }
 
 // ── 毒句式（确定性 AI 句式指纹，写后正文网热路径）─────────────────────────────
@@ -799,9 +952,8 @@ function skippableLine(line) {
 // 线性扫描、量词有界，无回溯灾难。台词/弹幕/系统播报不算：逐行把成对引号段等长
 // 问号占位（占位天然截断各规则的字符类，规则不会跨引号拼出假命中；见
 // maskQuotedSpans 为何用问号而不是句号），占位后仍残留引号字符（跨行对话/未闭合）
-// 的行整行跳过。js↔py 同构实现（codex
-// story_codex_hook.py）由 scripts/check-hook-regex-sync.sh（常量表逐字锁）与
-// scripts/test-prose-net-parity.sh（fixture 逐字 diff）锁 parity，文案以本核为准。
+// 的行整行跳过。五端共用本核，与 check-ai-patterns.js 的 6 条毒句式全量 parity 由
+// scripts/test-story-hook-core.mjs 守卫，文案以本核为准。
 // 单引号须成对；词内撇号（don't、O’Connor）不作为开闭引号。
 const TOXIC_QUOTE_SPANS = [/「[^」]*」/g, /『[^』]*』/g, /【[^】]*】/g, /“[^”]*”/g, /(?<![A-Za-z0-9_])‘(?:[^’]|(?<=[A-Za-z0-9_])’(?=[A-Za-z0-9_]))*(?!(?<=[A-Za-z0-9_])’[A-Za-z0-9_])’/g, /"[^"]*"/g, /(?<![A-Za-z0-9_])'(?:[^']|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*(?!(?<=[A-Za-z0-9_])'[A-Za-z0-9_])'/g]
 const TOXIC_QUOTE_CHARS = new Set(Array.from("「」『』【】“”‘’\"'"))
@@ -811,22 +963,31 @@ const TOXIC_CLAUSE_BOUNDARY = new Set(Array.from("，,。.！!？?；;：:、…
 // 排除逻辑移植自 check-ai-patterns.js 的 TAG_PARTICLES / AFFIRMATION_TAG_PARTICLES。
 const TOXIC_TAG_PARTICLES = new Set(["吗", "吧", "嘛"])
 const TOXIC_AFFIRM_PARTICLES = new Set(["的", "啊", "呀", "呢"])
-const TOXIC_TRAILER_WINDOW = 600
-// 不收 em-dash（check-ai-patterns.js 里它也是 blocking）是有意的：破折号是标点，长篇 chapter check
-// --fix-punctuation / normalize-punctuation.js 会确定性整理，短篇收尾同样先跑标点整理；这张网只推回
-// 需要模型动笔改写的句式。每次写正文都把破折号当硬信号推回只会制造噪声，漏网的仍被 chapter check 拦在提交前。
+const TOXIC_TRAILER_WINDOW = 250
+const TOXIC_TRAILER_MAX_LINES = 4
+const TOXIC_TRAILER_LINE_CAP_MIN_DOC_CHARS = 500
+const TOXIC_SCALE_UNIT_CHARS = 4500
+const TOXIC_NOT_IS_MIN_HITS = 3
+const TOXIC_VOICE_MIN_HITS = 2
+const TOXIC_PARADE_MIN_HITS = 2
+const TOXIC_TRAILER_MIN_HITS = 2
+// 不收 em-dash（check-ai-patterns.js 里旁白破折号按密度触发，长短篇均允许适量标准 ——）是有意的：
+// 畸形破折号由 normalize-punctuation.js 确定性统一为 ——；这张网只推回需要模型动笔改写的句式，
+// 且单章计数门槛与 check-ai-patterns.js 的 review_required 线逐项一致。
 const TOXIC_SENTENCE_PATTERNS = [
-  [/声音(?:并)?不[大高响亮][^。！？!?\n]{0,16}[却但偏]/g, "voice-contrast", "删「不X…却Y」反差腔，直接写具体效果或动作。"],
+  [/(?:声音|嗓音|语调|语气)(?:(?:并)?不[大高响亮]|很淡)[^。！？!?\n]{0,16}[却但偏]/g, "voice-contrast", "删「不X…却Y」反差腔，直接写台词分量、利害后果或在场反应。"],
   [/(?:没有[^。！？!?\n，,]{1,12}[，,]){2}/g, "negation-parade", "「没有…，没有…」排比删到只剩一个或全删，改写正面在场的细节。"],
-  [/是[^。！？!?\n，,]{1,12}[，,]\s*(?:而)?不是[^。！？!?\n]{1,20}/g, "reverse-not-is", "删否定铺垫，直接写肯定项，或改成动作细节。"],
-  [/不是[^。！？!?\n]{1,16}[，,]\s*(?:而)?是/g, "not-is-comparison", "删否定铺垫，直接写肯定项，或改成动作细节。"],
+  [/是[^。！？!?\n，,]{1,12}[，,]\s*(?:而)?不是[^。！？!?\n]{1,20}/g, "reverse-not-is", "删否定铺垫，直接写后项（直白情绪、判断、对话或具体细节皆可）。"],
+  [/不是[^。！？!?\n]{1,16}[，,。！？!?]\s*(?:(?:也|还)?不是[^。！？!?\n]{1,16}[，,。！？!?]\s*)*(?:而)?是/g, "not-is-comparison", "删否定铺垫，直接写后项（直白情绪、判断、对话或具体细节皆可）。"],
 ]
 // 「正式拉开序幕/帷幕」是场内事件的报幕式陈述，不是叙述者预告，lookbehind 排除（同 check-ai-patterns.js）。
-const TOXIC_TRAILER_PATTERN = /没人知道|谁也不知道|谁也没想到|殊不知|(?:这)?才刚刚开(?:始|头)|正(?:朝着|向着)[^。！？!?\n]{0,24}(?:压|涌|袭|逼)(?:了?过去|了?过来|来)|(?<!正式)拉开(?:序幕|帷幕)|即将(?:开始|来临|降临)/
+const TOXIC_TRAILER_CLICHE_PATTERN = /(?:这)?才刚刚开(?:始|头)|正(?:朝着|向着)[^。！？!?\n]{0,24}(?:压|涌|袭|逼)(?:了?过去|了?过来|来)|(?<!正式)拉开(?:序幕|帷幕)|即将(?:开始|来临|降临)/
+const TOXIC_TRAILER_PATTERN = new RegExp(`没人知道|谁也不知道|谁也没想到|[他她它]们?不知道的是|殊不知|${TOXIC_TRAILER_CLICHE_PATTERN.source}`)
+const TOXIC_SHORT_TRAILER_MIN_CHARS = 6000
 // 章尾状态总结体：与 trailer-ending 共用文末窗口，盖章过去而非预告将来（同 check-ai-patterns.js）。
 // 收的都是 banned-words 已按名禁掉的形态；不收「(这|那)一刻…终于明白」——真人叙述里那是正常认知
 // 节拍，短篇第一人称审判句还是卖点。各分支要求落在句末断言位，避免吃进条件从句/动补/成语/及物用法/否定认知。
-const TOXIC_TRAILER_SUMMARY_PATTERN = /这一(?:夜|天|刻|战|年|局|役)[，,]?[^。！？!?，,\n]{0,6}(?<!命中)(?<!是)注定[^。！？!?\n]{0,8}[。！]|就这样[，,][^。！？!?，,\n]{0,8}(?:一切|全部)[^。！？!?，,\n]{0,4}(?:结束了|落幕|收场)[。！]|这一切[，,]?[^。！？!?，,\n]{0,6}(?:都)?(?:说明|意味着|结束了)(?!的)(?:(?!什么)[^。！？!?\n]){0,6}[。！]|(?:新的篇章|新的旅程|崭新的篇章|新的人生)[^。！？!?\n]{0,6}(?:开始|拉开|展开)|命运[^。！？!?\n]{0,6}齿轮/
+const TOXIC_TRAILER_SUMMARY_PATTERN = /这一(?:夜|天|刻|战|年|局|役)[，,]?[^。！？!?，,\n]{0,6}(?<!命中)(?<!是)注定[^。！？!?\n]{0,8}[。！]|就这样[，,][^。！？!?，,\n]{0,8}(?:一切|全部)[^。！？!?，,\n]{0,4}(?:结束了|落幕|收场)[。！]|这一切[，,]?[^。！？!?，,\n]{0,6}(?:都)?(?:说明|意味着|结束了)(?!的)(?:(?!什么)[^。！？!?\n]){0,6}[。！]|(?:新的篇章|新的旅程|崭新的篇章|新的人生)[^。！？!?\n]{0,6}(?:开始|拉开|展开)|命运[^。！？!?\n]{0,6}齿轮|(?:这就是|这才是)[^。！？!?\n]{1,10}(?:最大的)?意义|活下来的[，,]?是一个更|花了[一二三四五六七八九十百千万0-9]+年[，,]?才明白这个道理|获得了[^。！？!?\n]{0,12}(?:真正的自由|解脱)/
 // 「是A，不是B」的反问尾巴（…，不是吗/么/吧）不算对比句；取匹配段最后一个「不是」后的首字判断。
 const TOXIC_REVERSE_TAIL = /.*[，,]\s*(?:而)?不是([^。！？!?\n]*)$/
 
@@ -840,9 +1001,16 @@ function maskQuotedSpans(line) {
   return out
 }
 
-// 「是不是」疑问、翻转「是」后跟疑问尾/确认语 → 不算「不是A，(而)是B」对比句。
+function stripQuotedSpans(line) {
+  let out = line
+  for (const spans of TOXIC_QUOTE_SPANS) out = out.replace(spans, "")
+  return out
+}
+
+// 「是不是」疑问、反事实条件句（要不是/若不是/如果不是）、翻转「是」后跟疑问尾/确认语 → 不算「不是A，(而)是B」对比句。
 function toxicNotIsExcluded(line, matched, start) {
-  if (start > 0 && line[start - 1] === "是") return true
+  if (start > 0 && (line[start - 1] === "是" || line[start - 1] === "要" || line[start - 1] === "若")) return true
+  if (start >= 2 && (line.slice(start - 2, start) === "如果" || line.slice(start - 2, start) === "倘若" || line.slice(start - 2, start) === "假如")) return true
   const end = start + matched.length
   const c1 = line[end] || ""
   const c2 = line[end + 1] || ""
@@ -867,18 +1035,28 @@ function toxicReverseNotIsExcluded(line, matched, start) {
   return false
 }
 
-// 每行只报第一条命中的句式规则（复扫到净哲学：改完一处再扫下一处）。
-function matchToxicSentence(line) {
-  for (const [regex, label, fix] of TOXIC_SENTENCE_PATTERNS) {
+// 提取单行内所有不重叠的句式命中（按码点起点与规则顺序去重），供全章密度分级计数。
+function matchToxicSentences(line) {
+  const candidates = []
+  for (let order = 0; order < TOXIC_SENTENCE_PATTERNS.length; order += 1) {
+    const [regex, label, fix] = TOXIC_SENTENCE_PATTERNS[order]
     regex.lastIndex = 0
     let match
     while ((match = regex.exec(line)) !== null) {
       if (label === "not-is-comparison" && toxicNotIsExcluded(line, match[0], match.index)) continue
       if (label === "reverse-not-is" && toxicReverseNotIsExcluded(line, match[0], match.index)) continue
-      return [label, fix, match[0]]
+      const cpStart = Array.from(line.slice(0, match.index)).length
+      const cpEnd = cpStart + Array.from(match[0]).length
+      candidates.push([cpStart, cpEnd, order, label, fix, match[0]])
     }
   }
-  return null
+  candidates.sort((a, b) => a[0] - b[0] || a[2] - b[2])
+  const accepted = []
+  for (const item of candidates) {
+    if (accepted.some((prev) => item[0] < prev[1] && item[1] > prev[0])) continue
+    accepted.push(item)
+  }
+  return accepted.map(([, , , label, fix, text]) => [label, fix, text])
 }
 
 function codePointSlice(value, start, end) {
@@ -901,8 +1079,10 @@ function loadStyleWhitelist(file) {
 }
 
 function styleSpans(text, whitelist) {
+  if (!Array.isArray(whitelist) && !(whitelist instanceof Set)) return [];
   const spans = [];
   for (const literal of whitelist) {
+    if (typeof literal !== 'string' || !literal) continue;
     for (let at = text.indexOf(literal); at !== -1; at = text.indexOf(literal, at + 1)) {
       spans.push([at, at + literal.length]);
     }
@@ -921,18 +1101,18 @@ function maskStyleText(text, whitelist) {
 
 // 毒句式末行的完整复扫指引：长篇分章正文（{书}/正文/第N章*.md）指 storyctl chapter check——长篇写作
 // 流程只认这一个检查入口；其余（短篇 正文.md、调用方没给路径）指 check-ai-patterns.js。
-// codex py toxic_rescan_hint 同文案，由 test-prose-net-parity.sh C 段锁 parity。
+// 五端共用本核，路径分流由 scripts/test-story-hook-core.mjs 覆盖。
 function toxicRescanHint(absolute) {
   const match = absolute ? path.basename(absolute).match(/^第0*(\d+)章.*\.md$/) : null
   if (match && path.basename(path.dirname(absolute)) === "正文") {
-    return `完整检查：{PYTHON} <story-long-write>/scripts/storyctl.py chapter check --project <书目录> --chapter ${match[1]}`
+    return `完整检查：node <story-long-write>/scripts/storyctl.js chapter check --project <书目录> --chapter ${match[1]}`
   }
   return "完整扫描：node <skill>/scripts/check-ai-patterns.js --check <正文文件>"
 }
 
 // HTML 注释（如 `<!-- 去味:跳过 -->`、作者备注）是元信息不是正文，与 check-ai-patterns.js scanDocument
 // 同规则：注释段（含 `<!--`、`-->`）换成等长（按码点）空格，可跨行；到文末都没闭合的 `<!--` 不算注释，
-// 只抹掉这四个字符、后面照常当正文（漏写 `-->` 不能把后面整章藏起来）。codex py _mask_html_comment_lines 同构。
+// 只抹掉这四个字符、后面照常当正文（漏写 `-->` 不能把后面整章藏起来）。
 function maskHtmlCommentLines(lines) {
   const unclosed = new Set()
   for (;;) {
@@ -970,50 +1150,128 @@ function maskHtmlCommentLines(lines) {
   }
 }
 
-function toxicPhraseFindings(text, whitelist = [], rescan = toxicRescanHint("")) {
+function stripZeroWidth(text) {
+  return String(text || "").replace(/[\u200B-\u200D\uFEFF]/g, "")
+}
+
+function toxicPhraseFindings(text, whitelist = [], rescan = toxicRescanHint(""), options = {}) {
+  const mode = options && options.mode === "short" ? "short" : "long"
   const findings = []
   const content = []
-  maskHtmlCommentLines(text.split("\n")).forEach((raw, index) => {
+  let docChars = 0
+  maskHtmlCommentLines(stripZeroWidth(text).split("\n")).forEach((raw, index) => {
     const line = raw.trim()
     if (skippableLine(line)) return
+    docChars += Array.from(line.replace(/[ \t\r\n\f\v\u3000]+/g, "")).length
     const masked = maskQuotedSpans(maskStyleText(line, whitelist))
     for (const ch of masked) {
       if (TOXIC_QUOTE_CHARS.has(ch)) return
     }
     content.push([index + 1, masked])
   })
-  for (const [lineNo, masked] of content) {
-    const hit = matchToxicSentence(masked)
-    if (hit) findings.push(`第${lineNo}行 毒句式[${hit[0]}]：『${codePointSlice(hit[2], 0, 20)}』——${hit[1]}`)
+  const scale = Math.max(1, Math.floor((docChars + Math.floor(TOXIC_SCALE_UNIT_CHARS / 2)) / TOXIC_SCALE_UNIT_CHARS))
+  const notIsThreshold = mode === "short"
+    ? Math.max(6, Math.round(3 * scale))
+    : TOXIC_NOT_IS_MIN_HITS * scale
+  const sentenceHits = []
+  const counts = new Map()
+  const crossLineNotIsEnd = /不是[^。！？!?\n，,]{1,18}[。！？!?]$/
+  const crossLineYesStart = /^(?:而)?是/
+  for (let i = 0; i < content.length; i++) {
+    const [lineNo, masked] = content[i]
+    const lineHits = matchToxicSentences(masked)
+    for (const [label, fix, matched] of lineHits) {
+      sentenceHits.push([lineNo, label, fix, matched])
+      counts.set(label, (counts.get(label) || 0) + 1)
+    }
+    // 跨行断句「不是A。\n是B。」与 check-ai-patterns.js parity 对齐（跳过行内已闭合或下行为 reverse-not-is 的情况）。
+    if (lineHits.length === 0 && i + 1 < content.length) {
+      const mEnd = masked.match(crossLineNotIsEnd)
+      const nextMasked = content[i + 1][1]
+      const mStart = mEnd ? nextMasked.match(crossLineYesStart) : null
+      if (mEnd && mStart && !matchToxicSentences(nextMasked).some(([lbl]) => lbl === "reverse-not-is")) {
+        const joined = `${masked}\n${nextMasked}`
+        const negStart = masked.length - mEnd[0].length
+        const span = `${mEnd[0]}\n${mStart[0]}`
+        if (!toxicNotIsExcluded(joined, span, negStart)) {
+          sentenceHits.push([
+            lineNo,
+            "not-is-comparison",
+            "删否定铺垫，直接写后项（直白情绪、判断、对话或具体细节皆可）。",
+            `${mEnd[0]}${codePointSlice(nextMasked, 0, 10)}`,
+          ])
+          counts.set("not-is-comparison", (counts.get("not-is-comparison") || 0) + 1)
+        }
+      }
+    }
   }
-  // trailer-ending 只扫文末 600 字窗口（引号占位后按行累计，边界行整行计入）。
+  const notIsCombined = (counts.get("not-is-comparison") || 0) + (counts.get("reverse-not-is") || 0)
+  for (const [lineNo, label, fix, matched] of sentenceHits) {
+    if ((label === "not-is-comparison" || label === "reverse-not-is") && notIsCombined < notIsThreshold) continue
+    if (label === "voice-contrast" && (counts.get("voice-contrast") || 0) < TOXIC_VOICE_MIN_HITS * scale) continue
+    if (label === "negation-parade" && (counts.get("negation-parade") || 0) < TOXIC_PARADE_MIN_HITS * scale) continue
+    findings.push(`第${lineNo}行 毒句式[${label}]：『${codePointSlice(matched, 0, 20)}』——${fix}`)
+  }
+  // trailer-ending 只扫文末窗口（正文 ≥500 字时收紧为 min(末 4 行, 末 250 字)，与 check-ai-patterns.js parity 对齐）。
+  // 短篇模式分批写作时文末常是中段小节/付费卡点，字数不足 6000 时跳过 trailer-ending；达到后也只拦 AI 预告腔，不拦信息差剧透钩。
+  const maxWindowLines = docChars >= TOXIC_TRAILER_LINE_CAP_MIN_DOC_CHARS ? TOXIC_TRAILER_MAX_LINES : Infinity
   let acc = 0
+  let linesTaken = 0
   let cut = content.length
-  while (cut > 0 && acc < TOXIC_TRAILER_WINDOW) {
+  while (cut > 0 && acc < TOXIC_TRAILER_WINDOW && linesTaken < maxWindowLines) {
     cut -= 1
+    linesTaken += 1
     acc += Array.from(content[cut][1]).length
   }
+  const checkTrailerEnding = mode !== "short" || docChars >= TOXIC_SHORT_TRAILER_MIN_CHARS
+  const trailerRe = new RegExp((mode === "short" ? TOXIC_TRAILER_CLICHE_PATTERN : TOXIC_TRAILER_PATTERN).source, "g")
+  const summaryRe = new RegExp(TOXIC_TRAILER_SUMMARY_PATTERN.source, "g")
+  const windowRows = []
+  let totalTrailers = 0
   for (let i = cut; i < content.length; i++) {
     const [lineNo, masked] = content[i]
-    const match = masked.match(TOXIC_TRAILER_PATTERN)
-    if (match) findings.push(`第${lineNo}行 毒句式[trailer-ending]：『${codePointSlice(match[0], 0, 20)}』——删章尾预告腔，用正在发生的动作或画面收章。`)
-    const summary = masked.match(TOXIC_TRAILER_SUMMARY_PATTERN)
-    if (summary) findings.push(`第${lineNo}行 毒句式[trailer-summary]：『${codePointSlice(summary[0], 0, 20)}』——删章尾状态总结句，细纲的结尾设定要落成最后的具体动作、画面或台词。`)
+    const trailers = []
+    const summaries = []
+    let match
+    if (checkTrailerEnding) {
+      trailerRe.lastIndex = 0
+      while ((match = trailerRe.exec(masked)) !== null) trailers.push(match[0])
+    }
+    summaryRe.lastIndex = 0
+    while ((match = summaryRe.exec(masked)) !== null) summaries.push(match[0])
+    totalTrailers += trailers.length
+    windowRows.push([lineNo, trailers, summaries])
   }
-  if (findings.length) findings.push(`毒句式是确定性 AI 指纹：本章须清零后再继续。${rescan}`)
+  for (const [lineNo, trailers, summaries] of windowRows) {
+    if (totalTrailers >= TOXIC_TRAILER_MIN_HITS) {
+      for (const hit of trailers) {
+        findings.push(`第${lineNo}行 毒句式[trailer-ending]：『${codePointSlice(hit, 0, 20)}』——删章尾预告腔，用正在发生的动作或画面收章。`)
+      }
+    }
+    for (const hit of summaries) {
+      findings.push(`第${lineNo}行 毒句式[trailer-summary]：『${codePointSlice(hit, 0, 20)}』——删章尾状态总结句，细纲的结尾设定要落成最后的具体动作、画面或台词。`)
+    }
+  }
+  if (findings.length) {
+    if (mode === "short") {
+      findings.push(`短篇风格复核提醒（非阻断；确属情绪或节奏需要可保留）。${rescan}`)
+    } else {
+      findings.push(`风格软门禁复核提醒（非阻断）：优先自然改写，确属剧情需要可保留并在提交时用 --ack 说明理由。${rescan}`)
+    }
+  }
   return findings
 }
 
-function proseNetFindings(text, whitelist = [], rescan = toxicRescanHint("")) {
+function proseDegenerationFindings(text) {
   const findings = []
   const content = []
-  text.split("\n").forEach((raw, index) => {
+  stripZeroWidth(text).split("\n").forEach((raw, index) => {
     const line = raw.trim()
     if (skippableLine(line)) return
     const lineNo = index + 1
     content.push([lineNo, line])
     let hit = false
-    // 只豁免成对引号内的内容，继续检查引号外叙述。
+    // 只豁免成对引号/【】面板内的内容，继续检查引号外叙述。
     const outsideQuotes = maskQuotedSpans(line)
     for (const [regex, label] of SOFT_PATTERNS) {
       const match = outsideQuotes.match(regex)
@@ -1024,6 +1282,11 @@ function proseNetFindings(text, whitelist = [], rescan = toxicRescanHint("")) {
       }
     }
     if (hit) return
+    const engMatch = outsideQuotes.match(ENG_WORD_PATTERN)
+    if (engMatch) {
+      findings.push(`第${lineNo}行 工程词泄漏：「${codePointSlice(engMatch[0], 0, 20)}」`)
+      return
+    }
     for (const [regex, label] of HARD_PATTERNS) {
       const match = line.match(regex)
       if (match) {
@@ -1035,26 +1298,153 @@ function proseNetFindings(text, whitelist = [], rescan = toxicRescanHint("")) {
   for (let i = 1; i < content.length; i++) {
     const previous = content[i - 1][1]
     const [lineNo, current] = content[i]
-    const characters = Array.from(current)
-    if (previous === current && characters.length >= 8) findings.push(`第${lineNo}行 紧邻复读：整行与上一行完全相同「${characters.slice(0, 20).join("")}」`)
+    // 剥离成对引号与【】面板后再判复读，避免误拦齐呼口号与系统连播（与 check-degeneration.js 对齐）
+    const narChars = Array.from(stripQuotedSpans(current).trim())
+    if (previous === current && narChars.length >= 8) {
+      const characters = Array.from(current)
+      findings.push(`第${lineNo}行 紧邻复读：整行与上一行完全相同「${characters.slice(0, 20).join("")}」`)
+    }
   }
   if (content.length) {
     const [lineNo, last] = content[content.length - 1]
     if (!TERMINAL.has(Array.from(last).pop())) findings.push(`第${lineNo}行 疑似截断：结尾「…${codePointSlice(last, -12)}」未以标点收束`)
   }
-  // 「去味:跳过」豁免与欠账门同判据（文件首 6 行）：标记在场时跳过毒句式推回，
-  // 其余网（元信息/占位/复读/截断）照常——否则按拦截提示加标记的那次 Edit 会把
-  // 已豁免的毒句式再次当硬信号推回。
-  if (!hasDeslopSkipMarker(text)) {
-    findings.push(...toxicPhraseFindings(text, whitelist, rescan))
+  return findings
+}
+
+const BLANK_LINE_STRUCTURAL_RE = /^(?:#{1,6}(?:\s|\d)|(?:[—\-]{2,}|(?:…\s*){2,}|(?:\.\s*){3,}|(?:·\s*){3,}|[*_=~]{3,})$|\d+\.$|【[^】]{1,20}(?:视角|番外|后记|尾声)(?:[（(][^）)】]{1,16}[）)])?】$|<!--)/
+
+function proseBlankLineFindings(text) {
+  const lines = stripZeroWidth(text).replace(/\r\n?/g, "\n").split("\n")
+  let firstNonEmpty = -1
+  let lastNonEmpty = -1
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== "") {
+      if (firstNonEmpty === -1) firstNonEmpty = i
+      lastNonEmpty = i
+    }
+  }
+  if (firstNonEmpty === -1 || firstNonEmpty === lastNonEmpty) return []
+
+  let inFence = false
+  let inComment = false
+  let runLen = 0
+  let runStart = -1
+  let multiRunCount = 0
+  let firstMultiLine = null
+  const illegalSingleLines = []
+
+  const flushRun = (nextIdx) => {
+    if (runLen === 0) return
+    const prevLine = runStart > 0 ? lines[runStart - 1].trim() : ""
+    const nextLine = nextIdx < lines.length ? lines[nextIdx].trim() : ""
+    if (runLen >= 2) {
+      multiRunCount += 1
+      if (firstMultiLine === null) firstMultiLine = runStart + 1
+    } else if (
+      prevLine &&
+      nextLine &&
+      !BLANK_LINE_STRUCTURAL_RE.test(prevLine) &&
+      !BLANK_LINE_STRUCTURAL_RE.test(nextLine) &&
+      !prevLine.endsWith("-->")
+    ) {
+      illegalSingleLines.push(runStart + 1)
+    }
+    runLen = 0
+    runStart = -1
+  }
+
+  for (let i = firstNonEmpty; i <= lastNonEmpty; i++) {
+    const trimmed = lines[i].trim()
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+      flushRun(i)
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    if (inComment) {
+      if (trimmed.includes("-->")) inComment = false
+      continue
+    }
+    if (trimmed.startsWith("<!--") && !trimmed.includes("-->")) {
+      flushRun(i)
+      inComment = true
+      continue
+    }
+    if (trimmed === "") {
+      if (runLen === 0) runStart = i
+      runLen += 1
+    } else {
+      flushRun(i)
+    }
+  }
+
+  const findings = []
+  if (multiRunCount > 0) {
+    findings.push(
+      `第${firstMultiLine}行 正文连续空行[blank-lines]：检测到 ${multiRunCount} 处 ≥2 行连续空行——删去多余连续空行，保持网文段落紧凑单换行（仅标题/小节标/切镜标头相邻处可留 1 行）。`
+    )
+  } else if (illegalSingleLines.length >= 3) {
+    findings.push(
+      `第${illegalSingleLines[0]}行 正文非法场间空行块[blank-lines]：正文段落间检测到 ${illegalSingleLines.length} 处多余空行（行 ${illegalSingleLines.slice(0, 5).join("、")}${illegalSingleLines.length > 5 ? " 等" : ""}）——按单换行紧排段落，避免大段空行断层。`
+    )
   }
   return findings
+}
+
+function proseSoftDegenerationFindings(text) {
+  const findings = []
+  let scannedChars = 0
+  stripZeroWidth(text).split("\n").forEach((raw, index) => {
+    const line = raw.trim()
+    if (skippableLine(line)) return
+    const lineNo = index + 1
+    const pinyinMatch = line.match(CENSORED_PINYIN_RE)
+    if (pinyinMatch) {
+      findings.push(`第${lineNo}行 审查拼音泄漏[censored-pinyin-leak]：「${codePointSlice(pinyinMatch[0], 0, 20)}」——改为正常中文表达或自然动作/意象替代。`)
+    }
+    if (scannedChars < AUTHOR_META_HEADER_MAX_CHARS) {
+      const headerMatch = line.match(AUTHOR_META_HEADER_RE)
+      if (headerMatch) {
+        findings.push(`第${lineNo}行 开篇作者元声明[author-meta-header]：「${codePointSlice(headerMatch[0], 0, 20)}」——正文首 500 字不应残留作者碎碎念/脑子寄存处/求好评头注。`)
+      }
+    }
+    const vis = line.match(/[一-鿿Ａ-ｚA-Za-z0-9]/g)
+    scannedChars += vis ? vis.length : 0
+  })
+  findings.push(...proseBlankLineFindings(text))
+  return findings
+}
+
+function proseNetFindings(text, whitelist = [], rescan = toxicRescanHint(""), options = {}) {
+  const findings = proseDegenerationFindings(text)
+  findings.push(...proseSoftDegenerationFindings(text))
+  // 「去味:跳过」豁免（文件首 6 行）：标记在场时跳过毒句式提示，
+  // 其余网（元信息/占位/复读/截断/审查拼音/开篇作者头注）照常。
+  if (!hasDeslopSkipMarker(text)) {
+    findings.push(...toxicPhraseFindings(text, whitelist, rescan, options))
+  }
+  return findings
+}
+
+function hasHardProseFindings(root, absolute) {
+  if (!fs.existsSync(absolute) || !isProsePath(absolute)) return false
+  try {
+    if (fs.statSync(absolute).size < 200) return true
+    const text = fs.readFileSync(absolute, "utf8")
+    return proseDegenerationFindings(text).length > 0
+  } catch {
+    return false
+  }
 }
 
 function isProsePath(absolute) {
   const base = path.basename(absolute)
   const parent = path.basename(path.dirname(absolute))
-  if (base === "正文.md") return fs.existsSync(path.join(path.dirname(absolute), "设定.md"))
+  if (base === "正文.md") {
+    const dir = path.dirname(absolute)
+    return fs.existsSync(path.join(dir, "设定.md")) || fs.existsSync(path.join(dir, "小节大纲.md"))
+  }
   if (parent !== "正文" || !/^第.*章.*\.md$/.test(base)) return false
   const book = path.dirname(path.dirname(absolute))
   // 大纲/追踪/设定 must be directories; 设定.md a file — matches the bash oracle
@@ -1082,19 +1472,41 @@ function duplicateTitleFindings(absolute) {
 }
 
 function proseAfterWrite(root, absolute) {
+  if (typeof absolute !== "string" || !absolute) return ""
+  const safeRoot = typeof root === "string" ? root : ""
   if (!fs.existsSync(absolute) || !isProsePath(absolute)) return ""
+  const isShort = path.basename(absolute) === "正文.md"
   const findings = []
+  let hasHard = false
   try {
     const bytes = fs.statSync(absolute).size
-    if (bytes < 200) findings.push(`【落盘】正文仅 ${bytes} 字节，疑似未写完/落盘失败（quota/超时中断？），请核对并补写。`)
+    if (bytes < 200) {
+      hasHard = true
+      findings.push(`【落盘】正文仅 ${bytes} 字节，疑似未写完/落盘失败（quota/超时中断？），请核对并补写。`)
+    }
     const text = fs.readFileSync(absolute, "utf8")
-    findings.push(...proseNetFindings(text, loadStyleWhitelist(absolute), toxicRescanHint(absolute)))
+    const hard = proseDegenerationFindings(text)
+    if (hard.length) hasHard = true
+    const net = proseNetFindings(text, loadStyleWhitelist(absolute), toxicRescanHint(absolute), {
+      mode: isShort ? "short" : "long",
+    })
+    if (net.length) {
+      if (isShort && !hasHard) {
+        findings.push("【短篇风格复核提醒（非阻断）】（确属情绪、反转或节奏需要可保留，其余精修时一并处理）")
+      } else {
+        findings.push("【退化/工程词/毒句式】（硬信号：截断/拒绝语/工程词→重写该段；毒句式→就地改写；命中即处理，别留给下一章）")
+      }
+      findings.push(...net)
+    }
   } catch {
     return ""
   }
   findings.push(...duplicateTitleFindings(absolute))
   if (!findings.length) return ""
-  return `=== 正文兜底检测（${safeRelative(root, absolute)}）===\n轻量确定性网自动复扫（模型无关，防主会话漏跑收尾）。按类型处理后复扫到净：\n${findings.join("\n")}`
+  const lead = isShort && !hasHard
+    ? "轻量确定性网自动复扫（短篇软提醒，非阻断）："
+    : "轻量确定性网自动复扫（模型无关，防主会话漏跑收尾）。按类型处理后复扫到净："
+  return `=== 正文兜底检测（${safeRelative(safeRoot, absolute)}）===\n${lead}\n${findings.join("\n")}`
 }
 
 // 线性手写分词，不用带歧义交替的正则：旧式 /"(?:\\.|[^"])*"|'[^']*'|[^\s]+/ 里 \\. 与 [^"] 都能吃
@@ -1243,9 +1655,9 @@ function isGitCommitCommand(command) {
   return false
 }
 
-// 设定/ 直属的项目级设定件：artifact-protocols.md 规定的 关系.md（正文是「# 角色关系图」）、
+// 设定/ 直属的项目级设定件：flow-opening-plan.md 规定的 关系.md（正文是「# 角色关系图」）、
 // 题材定位.md，以及 文风.md、题材正文提示卡.md 等，它们本来就没有 名字/姓名 字段。
-const SETTING_NON_CHARACTER_FILES = new Set(["关系.md", "题材定位.md", "题材正文提示卡.md", "文风.md", "世界规则.md", "世界观.md", "金手指.md", "背景设定.md"])
+const SETTING_NON_CHARACTER_FILES = new Set(["关系.md", "题材定位.md", "全书梗概.md", "题材正文提示卡.md", "文风.md", "世界规则.md", "世界观.md", "金手指.md", "背景设定.md"])
 
 // 只查角色卡：整棵 设定/ 一刀切会让每次碰设定的提交都刷一屏假警告，把同框的
 // 「正文硬编码角色属性」真警告埋掉。判定口径与 validate-story-commit.sh / opencode
@@ -1277,6 +1689,8 @@ function stagedMarkdownWarnings(root) {
     output = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", "diff", "--cached", "--relative", "--name-only", "--diff-filter=ACM", "-z", "--", "."], {
       encoding: "buffer",
       stdio: ["ignore", "pipe", "ignore"],
+      // Windows: without this, git flashes a console window every time the hook runs.
+      windowsHide: true,
     })
     if (output.status !== 0 || !output.stdout) return ""
   } catch {
@@ -1302,7 +1716,119 @@ function stagedMarkdownWarnings(root) {
   return warnings.length ? `=== Story Commit Warnings（advisory only）===\n${warnings.join("\n")}\n=== End Warnings ===` : ""
 }
 
+// 与 tracking_commit.js FORESHADOW_STATUSES 保持同步（由 test-story-hook-core.mjs 校验）。
+const FORESHADOW_NORMAL_STATUSES = new Set(["已埋", "已回收", "放弃"])
+const FORESHADOW_WARN_STATUSES = new Set(["已过期"])
+
+function countMarkdownFiles(dir) {
+  let count = 0
+  function walk(base) {
+    let entries = []
+    try { entries = fs.readdirSync(base, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = path.join(base, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && entry.name.endsWith(".md")) count += 1
+    }
+  }
+  walk(dir)
+  return count
+}
+
+function analysisIncomplete(progressFile) {
+  let text = ""
+  try { text = fs.readFileSync(progressFile, "utf8") } catch { return true }
+  const match = text.match(/最终状态[：:]\s*([A-Za-z_]+)/)
+  if (!match) return true
+  return match[1] !== "completed" && match[1] !== "completed_with_errors"
+}
+
+function discoverIncompleteAnalyses(root) {
+  const libDir = path.join(root, "拆文库")
+  if (!existingDir(libDir)) return []
+  const results = []
+  function walk(base) {
+    let entries = []
+    try { entries = fs.readdirSync(base, { withFileTypes: true }) } catch { return }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      const full = path.join(base, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && entry.name === "_progress.md" && analysisIncomplete(full)) {
+        results.push(full)
+      }
+    }
+  }
+  walk(libDir)
+  return results
+}
+
+function hasAbnormalForeshadowing(foreshadowFile) {
+  let text = ""
+  try { text = fs.readFileSync(foreshadowFile, "utf8") } catch { return false }
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (!rawLine.startsWith("|")) continue
+    if (/^\|[-:\s|]+$/.test(rawLine)) continue
+    const cols = rawLine.split("|")
+    // awk -F'|' $6 对应 split('|')[5]（第 0 段为行首 '|' 之前的空串）
+    const status = String(cols[5] || "").replace(/^[\s\u3000]+|[\s\u3000]+$/g, "")
+    if (!status || status === "状态" || /^状态\{/.test(status)) continue
+    if (FORESHADOW_WARN_STATUSES.has(status) || !FORESHADOW_NORMAL_STATUSES.has(status)) return true
+  }
+  return false
+}
+
+function detectStoryGaps(root) {
+  const books = discoverAllBooks(root)
+  if (!books.length) return ""
+  const blocks = []
+  for (const book of books) {
+    const bookName = path.basename(book)
+    const warnings = []
+    const bodyDir = path.join(book, "正文")
+    const bodyFile = path.join(book, "正文.md")
+    const settingDir = path.join(book, "设定")
+    const trackingDir = path.join(book, "追踪")
+    const outlineDir = path.join(book, "大纲")
+
+    let chapterCount = 0
+    if (existingDir(bodyDir)) chapterCount = countMarkdownFiles(bodyDir)
+    else if (fs.existsSync(bodyFile)) chapterCount = 1
+    const settingCount = existingDir(settingDir) ? countMarkdownFiles(settingDir) : 0
+    if (chapterCount > 10 && settingCount < 3) {
+      warnings.push(`[WARN] ${bookName}：正文 ${chapterCount} 章，但设定文件只有 ${settingCount} 个，建议补充设定。`)
+    }
+
+    const foreshadowFile = path.join(trackingDir, "伏笔.md")
+    if (fs.existsSync(foreshadowFile) && hasAbnormalForeshadowing(foreshadowFile)) {
+      warnings.push(`[WARN] ${bookName}：伏笔.md 中检测到过期或异常的伏笔条目，建议跑 /story-review lean 或做一次伏笔审计。`)
+    }
+
+    if (existingDir(bodyDir) || fs.existsSync(bodyFile)) {
+      if (existingDir(trackingDir) && !existingDir(outlineDir)) {
+        warnings.push(`[WARN] ${bookName}：已有 正文/ 但缺少 大纲/，建议先搭大纲。`)
+      } else if (!existingDir(trackingDir) && !fs.existsSync(path.join(book, "小节大纲.md"))) {
+        warnings.push(`[WARN] ${bookName}：已有正文但缺少 小节大纲.md，建议先搭大纲。`)
+      }
+    }
+
+    if (warnings.length) {
+      blocks.push(`检查：${bookName}\n${warnings.join("\n")}`)
+    }
+  }
+
+  for (const progressFile of discoverIncompleteAnalyses(root)) {
+    blocks.push(`[WARN] 拆文未完成：${safeRelative(root, progressFile)}，运行 /story-long-analyze 继续。`)
+  }
+  blocks.push(...continuityFindings(root))
+  if (!blocks.length) return ""
+  return `=== 写作缺口检测 ===\n${blocks.join("\n")}\n`
+}
+
 module.exports = {
+  CURRENT_AGENTS_VERSION,
+  readSentinel,
+  agentsVersionNotice,
   existingDir,
   safeRelative,
   resolveTarget,
@@ -1310,22 +1836,36 @@ module.exports = {
   findFirst,
   discoverActiveBook,
   discoverAllBooks,
+  inspectTrackingCheckpoint,
   trackingCheckpointIssue,
   continuityFindings,
   extractProseTargets,
   extractPatchTargets,
   proseBlockReason,
+  prosePreWriteWarnings,
+  formatPreWriteAdvisory,
   isProsePath,
   duplicateTitleFindings,
   proseAfterWrite,
+  hasHardProseFindings,
   shellWords,
   isGitCommitCommand,
+  isCharacterSheetPath,
   stagedMarkdownWarnings,
+  FORESHADOW_NORMAL_STATUSES,
+  FORESHADOW_WARN_STATUSES,
+  DESLOP_SKIP_MARKER,
+  analysisIncomplete,
+  discoverIncompleteAnalyses,
+  detectStoryGaps,
   TERMINAL,
   QUOTE_OPENERS,
   SOFT_PATTERNS,
   HARD_PATTERNS,
   skippableLine,
+  proseDegenerationFindings,
+  proseBlankLineFindings,
+  proseSoftDegenerationFindings,
   proseNetFindings,
   maskQuotedSpans,
   toxicPhraseFindings,

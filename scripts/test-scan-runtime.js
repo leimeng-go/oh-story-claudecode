@@ -180,6 +180,22 @@ if (js.indexOf("book-img-text") > -1) {
     },
   ]);
 }
+if (js.indexOf("Admin-Token=") > -1) out("tok-heiyan-test");
+if (js.indexOf("/manage/book/list") > -1) {
+  if (process.env.SCAN_FAKE_HEIYAN_CN_ONLY && js.indexOf('"zh_TW"') > -1) {
+    out({ code: 200, data: { rows: [], total: 0 } });
+  }
+  const isPage1 = js.indexOf('pageNum:"1"') > -1;
+  out({
+    code: 200,
+    data: {
+      total: 1,
+      rows: isPage1
+        ? [{ id: 1, name: "简体书目甲", userName: "黑岩作者", classifyStr: "女频", typeDesc: "现言", words: 9800 }]
+        : [],
+    },
+  });
+}
 out({});
 `;
 
@@ -609,6 +625,23 @@ function testQidianFieldContractAndDescriptionLimit() {
   for (const label of ["字数", "总推荐", "签约", "收费模式"]) {
     assert.match(missing, new RegExp(`${label}：\\[待补\\]`));
   }
+}
+
+// 起点：移动端榜单记录只有名次、书名、作者、题材、字数和简介，不带总推荐。月票榜另有榜单值，
+// 其余榜整份没有热度数字时，文件头不能标「数据质量：[OK]」，否则聚合会把它当成正常采集。
+function testQidianQualityFlagsMissingHeat() {
+  const qidian = loadFresh(path.join(repoRoot, "skills/story-long-scan/scripts/qidian-rank-scraper.js"));
+  const record = (i, extra = {}) => ({
+    catId: 21, bName: `样书${i}`, rankNum: i + 1, cat: "玄幻", cnt: "12.3万字", subCatId: 8,
+    bid: String(1000 + i), subCat: "东方玄幻", bAuth: "作者", desc: "简介", _index: i, ...extra,
+  });
+  const signList = Array.from({ length: 20 }, (_, i) => qidian.normalizeMobileBook(record(i), i));
+  const flagged = qidian.rankQualityLines(signList);
+  assert.strictEqual(flagged[0], "- 数据质量：[存在问题]");
+  assert.match(flagged[1], /总推荐缺失 20 \/ 20 条/);
+
+  const monthlyTickets = Array.from({ length: 20 }, (_, i) => qidian.normalizeMobileBook(record(i, { rankCnt: "8000" }), i));
+  assert.deepStrictEqual(qidian.rankQualityLines(monthlyTickets), ["- 数据质量：[OK]", "- 问题摘要：无"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,6 +1409,7 @@ function runQimaoLibrary(args, routes) {
 function testQimaoLibraryPagedCollection() {
   const page1 = Array.from({ length: 15 }, (_, i) => qmBook(1001 + i, [203, 1, 207][i % 3]));
   page1[0] = qmBook(1001, 203, { title: "风&amp;雨&#x4E66;", desc: "甲&lt;乙&gt;\n丙<!<!---->--" });
+  page1[3] = qmBook(1004, 203, { words: "8500字" });
   const page2 = [
     page1[13],
     page1[14],
@@ -1410,6 +1444,7 @@ function testQimaoLibraryPagedCollection() {
   assert.strictEqual(md.split("\n")[0], "# 七猫 · 全站书库点击新书");
   assert.match(md, /数据质量：\[OK\]/);
   assert.match(md, /问题摘要：无/);
+  assert.match(md, /8500字/);
   assert.match(md, /有效条目：28 \/ 28/);
   assert.match(md, /来源：https:\/\/www\.qimao\.com\/shuku\/a-a-a-1-1-a-0-click-1\//);
   assert.match(md, /筛选：.*3天内更新.*连载中.*按点击量.*没有热度/);
@@ -1650,6 +1685,88 @@ function testHeiyanFieldDriftAndWordFormat() {
     assert(fs.existsSync(femalePath), "女频报告必须独立落盘");
     assert(fs.readFileSync(malePath, "utf8").includes("甲书"));
     assert(fs.readFileSync(femalePath, "utf8").includes("乙书"));
+
+    // 缺作者：聚合按位置认「作者 · 题材」，不占位题材会被当成作者、书掉进分组名
+    const noAuthorDir = path.join(tmpDir, "no-author");
+    const noAuthorPath = path.join(noAuthorDir, heiyan.outputFilename("female", date));
+    fs.mkdirSync(noAuthorDir);
+    const noAuthor = [
+      { name: "丙书", userName: "作者丙", classifyStr: "女频", typeDesc: "虐恋", words: 32000 },
+      { name: "丁书", userName: "", classifyStr: "女频", typeDesc: "复仇", words: 28000 },
+      { name: "戊书", classifyStr: "女频", typeDesc: "虐恋", words: 30000 },
+    ];
+    console.log = () => {};
+    try {
+      heiyan.buildAndSave(noAuthor, 3, noAuthor, noAuthorPath, false);
+    } finally {
+      console.log = origLog;
+    }
+    const noAuthorText = fs.readFileSync(noAuthorPath, "utf8");
+    assert(noAuthorText.includes("*佚名 · 女频/复仇 · 28,000字 · 未公开*"), noAuthorText);
+    assert(noAuthorText.includes("- 已采集：3 条（1 页）"), `页数按实际取到的条数算: ${noAuthorText}`);
+    assert(noAuthorText.includes("- 数据质量：[仅列表-无核心指标]"), noAuthorText);
+    const agg = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "skills/story-short-scan/scripts/aggregate-rank.js"), noAuthorDir, "--scale", "short", "--json"],
+      { cwd: repoRoot, encoding: "utf8", timeout: 10000 }
+    );
+    assert.strictEqual(agg.status, 0, agg.stderr);
+    const hy = JSON.parse(agg.stdout).platforms.find((p) => p.platform === "黑岩");
+    assert.deepStrictEqual(
+      hy.genres.map((g) => g.name).sort(),
+      ["复仇", "虐恋"],
+      `缺作者的书题材不能丢: ${JSON.stringify(hy.genres)}`
+    );
+    const aggMd = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "skills/story-short-scan/scripts/aggregate-rank.js"), noAuthorDir, "--scale", "short"],
+      { cwd: repoRoot, encoding: "utf8", timeout: 10000 }
+    );
+    assert.match(aggMd.stdout, /黑岩 · 书库列表：3 条，\d{4}-\d{2}-\d{2}，只有书单，缺热度等关键数字/);
+
+    // 数据质量：列表模式只有书单；--detail 按详情取到几成定级，取值都在聚合的白话表里
+    const withDetail = (n, ok) => Array.from({ length: n }, (_, i) => ({ detailOk: i < ok }));
+    assert.strictEqual(heiyan.dataQuality(withDetail(4, 4), false), "[仅列表-无核心指标]");
+    assert.strictEqual(heiyan.dataQuality(withDetail(4, 4), true), "[OK]");
+    assert.strictEqual(heiyan.dataQuality(withDetail(4, 3), true), "[部分详情缺失]");
+    assert.strictEqual(heiyan.dataQuality(withDetail(4, 1), true), "[详情解析异常/登录态缺失]");
+
+    // 黑岩首页 zh_TW 为空时自动回退 zh_CN，无需额外 CLI 参数
+    const hyCnFallback = runScraper(
+      path.join(repoRoot, "skills/story-short-scan/scripts/heiyan-booklist-scraper.js"),
+      ["--pages", "2", "--channel", "female"],
+      { SCAN_FAKE_HOST: "manage.zhangwenpindu.cn", SCAN_FAKE_HEIYAN_CN_ONLY: "1" }
+    );
+    assert.strictEqual(hyCnFallback.status, 0, hyCnFallback.stderr);
+    assert.strictEqual(hyCnFallback.files.length, 1);
+    assert(hyCnFallback.contents[0].includes("简体书目甲"), hyCnFallback.contents[0]);
+
+    // 点众短篇：过滤混入书库的 >5万字长篇连载，同时兼容「1.2万字」与纯数字「9800字」
+    const dz = loadFresh(path.join(repoRoot, "skills/story-short-scan/scripts/dz-browse-scraper.js"));
+    assert.strictEqual(dz.parseDzWords("9800字"), 9800);
+    assert.strictEqual(dz.parseDzWords("1.2万字"), 12000);
+    assert.strictEqual(dz.parseDzWords("85.5万字"), 855000);
+    const dzMixed = dz.filterShortStories([
+      { title: "短篇甲", words: "10200字" },
+      { title: "短篇乙", words: "1.5万字" },
+      { title: "混入长篇", words: "120万字" },
+    ]);
+    assert.deepStrictEqual(dzMixed.stories.map((s) => s.title), ["短篇甲", "短篇乙"]);
+    assert.strictEqual(dzMixed.filteredLong, 1);
+    const dzAllLong = dz.filterShortStories([
+      { title: "长篇甲", words: "80万字" },
+      { title: "长篇乙", words: "150万字" },
+    ]);
+    assert.strictEqual(dzAllLong.stories.length, 2, "整页都是长篇时保留原列表并发告警，避免静默变 0 条");
+    assert.strictEqual(dzAllLong.allLongWarning, 2);
+
+    // 番茄详情页：SSR JSON 的明文 lastChapterTitle 优先解码，避免列表页字体反爬乱码
+    const fanqie = loadFresh(path.join(repoRoot, "skills/story-long-scan/scripts/fanqie-rank-scraper.js"));
+    const fqHtml = `<!doctype html><html><head><title>测试书_作者_番茄小说</title></head><body><script>window.__INITIAL_STATE__={"page":{"bookId":"70001","bookName":"测试书","author":"某作者","abstract":"【玄幻+逆袭】明文简介","categoryV2":"[{\\"Name\\":\\"东方玄幻\\"}]","readCount":3200,"wordNumber":8500,"creationStatus":1,"lastChapterTitle":"第12章 斩风破局"}};</script></body></html>`;
+    const fqParsed = fanqie.parseDetailHtml(fqHtml, "70001");
+    assert.strictEqual(fqParsed.lastChapterTitle, "第12章 斩风破局");
+    assert.strictEqual(fqParsed.readCount, "3200");
+    assert.strictEqual(fqParsed.wordNumber, "8500");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1899,6 +2016,9 @@ function runSetupCdp(scenario) {
     );
     fs.mkdirSync(srcDefault, { recursive: true });
     fs.writeFileSync(path.join(srcDefault, "Cookies"), "src-cookies", "utf8");
+    fs.writeFileSync(path.join(srcDefault, "Cookies-wal"), "src-cookies-wal", "utf8");
+    fs.writeFileSync(path.join(srcDefault, "Cookies-shm"), "src-cookies-shm", "utf8");
+    fs.writeFileSync(path.join(path.dirname(srcDefault), "Local State"), '{"os_crypt":{"encrypted_key":"K1"}}', "utf8");
     const debugProfile = path.join(home, "chrome-debug-profile");
     fs.mkdirSync(path.join(debugProfile, "Default"), { recursive: true });
     const sentinel = path.join(debugProfile, "SENTINEL");
@@ -1909,6 +2029,7 @@ function runSetupCdp(scenario) {
       unhealthyHolder: { args: ["--reset", "--yes"], pids: "empty", kill: "noop", chrome: "fake-chrome-dies.js", oldStatus: 500 },
       genuineReset: { args: ["--reset", "--yes"], pids: "old", kill: "real", chrome: "fake-chrome-fresh.js" },
       plainReuse: { args: [], pids: "empty", kill: "noop", chrome: "fake-chrome-dies.js" },
+      freshIncremental: { args: [], pids: "empty", kill: "noop", chrome: "fake-chrome-fresh.js", noOldCdp: true },
       orphanEndpoint: { args: ["--reset", "--yes"], pids: "old", kill: "real", chrome: "fake-chrome-orphan.js" },
       foreignHeldPort: { args: ["--reset", "--yes"], pids: "old", kill: "real", chrome: "fake-chrome-foreign-alive.js" },
       outsideTreeHolder: { args: ["--reset", "--yes"], pids: "old", kill: "real", chrome: "fake-chrome-outside-tree.js" },
@@ -1920,23 +2041,36 @@ function runSetupCdp(scenario) {
     // 起「旧 CDP」，让它自己挑端口并报回来——测试之间不会抢固定端口
     const portfile = path.join(tmpDir, "port");
     const stopfile = path.join(tmpDir, "stop");
-    oldCdp = spawn(
-      process.execPath,
-      [
-        path.join(tmpDir, "fake-cdp.js"),
-        "--port", "0",
-        "--id", "stale-existing-cdp",
-        "--portfile", portfile,
-        "--stopfile", stopfile,
-        "--status", String(plan.oldStatus || 200),
-      ],
-      { stdio: "ignore" }
-    );
-    for (let i = 0; i < 200 && port === null; i++) {
-      sleepSyncMs(50);
-      if (fs.existsSync(portfile)) port = fs.readFileSync(portfile, "utf8").trim();
+    if (plan.noOldCdp) {
+      const pick = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{process.stdout.write(String(s.address().port));s.close();});",
+        ],
+        { encoding: "utf8" }
+      );
+      port = (pick.stdout || "").trim();
+      assert(port, "harness: 未分配到空闲端口");
+    } else {
+      oldCdp = spawn(
+        process.execPath,
+        [
+          path.join(tmpDir, "fake-cdp.js"),
+          "--port", "0",
+          "--id", "stale-existing-cdp",
+          "--portfile", portfile,
+          "--stopfile", stopfile,
+          "--status", String(plan.oldStatus || 200),
+        ],
+        { stdio: "ignore" }
+      );
+      for (let i = 0; i < 200 && port === null; i++) {
+        sleepSyncMs(50);
+        if (fs.existsSync(portfile)) port = fs.readFileSync(portfile, "utf8").trim();
+      }
+      assert(port, "harness: 假旧 CDP 没起来");
     }
-    assert(port, "harness: 假旧 CDP 没起来");
 
     const result = spawnSync(
       process.execPath,
@@ -1964,6 +2098,15 @@ function runSetupCdp(scenario) {
       port,
       sentinelSurvived: fs.existsSync(sentinel),
       debugProfileSurvived: fs.existsSync(debugProfile),
+      copiedCookiesWal: fs.existsSync(path.join(debugProfile, "Default", "Cookies-wal"))
+        ? fs.readFileSync(path.join(debugProfile, "Default", "Cookies-wal"), "utf8")
+        : null,
+      copiedCookiesShm: fs.existsSync(path.join(debugProfile, "Default", "Cookies-shm"))
+        ? fs.readFileSync(path.join(debugProfile, "Default", "Cookies-shm"), "utf8")
+        : null,
+      copiedLocalState: fs.existsSync(path.join(debugProfile, "Local State"))
+        ? fs.readFileSync(path.join(debugProfile, "Local State"), "utf8")
+        : null,
       listenerAliveBeforeCleanup: canConnectTcp(port),
     };
   } finally {
@@ -2245,6 +2388,192 @@ function testCdpRejectsUnverifiableIdentity() {
   );
 }
 
+// 起点排行榜、刺猬猫：文件头要有「数据质量」，聚合的「采集情况」才不会显示「质量未标」
+function testRankQualityHeaders() {
+  const qidian = loadFresh(QD_SCRAPER);
+  const ok = qidian.renderMarkdown(
+    { label: "月票榜" },
+    [
+      { rank: 1, title: "甲", author: "a", genre: "玄幻·东方玄幻", words: "12万字", rankValue: "8000" },
+      { rank: 2, title: "乙", author: "b", genre: "都市·都市生活", words: "", rankValue: "7000" },
+    ],
+    "https://m.qidian.com/rank/yuepiao/",
+    "mobile-ssr"
+  );
+  assert.match(ok, /- 数据质量：\[OK\]\n- 问题摘要：无\n/);
+  const broken = qidian.renderMarkdown(
+    { label: "月票榜" },
+    [
+      { rank: 1, title: "甲", author: "a", genre: "玄幻·东方玄幻", words: "12万字", rankValue: "8000" },
+      { rank: 2, title: "乙", author: "b", genre: "", words: "8万字", rankValue: "7000" },
+      { rank: 3, title: "丙", author: "c", genre: "", words: "9万字", rankValue: "6000" },
+    ],
+    "https://m.qidian.com/rank/yuepiao/",
+    "mobile-ssr"
+  );
+  assert.match(broken, /- 数据质量：\[存在问题\]\n- 问题摘要：题材缺失 2 \/ 3 条\n/);
+  const library = qidian.renderMarkdown(
+    { label: "男频书库人气新书" },
+    [{ rank: 1, title: "甲", library: true }],
+    "https://www.qidian.com/all/action0-size1-update1/",
+    "cdp-pc",
+    ["- 数据质量：[OK]", "- 问题摘要：无"]
+  );
+  assert.strictEqual((library.match(/数据质量/g) || []).length, 1, "书库新书自带质量行，不能再加一份");
+
+  const ciweimao = loadFresh(path.join(repoRoot, "skills/story-long-scan/scripts/ciweimao-rank-scraper.js"));
+  const full = Array.from({ length: 10 }, (_, i) =>
+    i === 0
+      ? { rank: 1, title: "书1", author: "猫作者", metric: "1.2万" }
+      : { rank: i + 1, title: `书${i + 1}`, genre: "同人", metric: "9876" }
+  );
+  const urls = full.map((e) => ({ title: e.title, url: `https://www.ciweimao.com/book/${e.rank}` }));
+  const good = ciweimao.renderRankFile({ label: "月票榜" }, full, urls, "2026-10-17T02:00:00.000Z");
+  assert.match(good, /- 数据质量：\[OK\]\n- 问题摘要：无\n/);
+  assert(good.includes("### #1 书1\n*猫作者 · 1.2万*\n[作品页](https://www.ciweimao.com/book/1)"), good);
+  assert(good.includes("### #2 书2\n*同人 · 9876*"), good);
+  const thin = ciweimao.renderRankFile({ label: "月票榜" }, full.slice(0, 3), [], "2026-10-17T02:00:00.000Z");
+  assert.match(thin, /- 数据质量：\[存在问题\]\n- 问题摘要：只解析到 3 条（每榜 10 条）；作品页链接只匹配到 0 \/ 3 条\n/);
+}
+
+function testCdpIncrementalRefreshCopiesWalAndLocalState() {
+  const run = runSetupCdp("freshIncremental");
+  assert.strictEqual(run.status, 0, `增量刷新启动应成功:\n${run.stdout}\n${run.stderr}`);
+  assert(run.sentinelSurvived, "增量刷新不应删除已有 debug profile");
+  assert.strictEqual(run.copiedCookiesWal, "src-cookies-wal", "应同步 SQLite Cookies-wal");
+  assert.strictEqual(run.copiedCookiesShm, "src-cookies-shm", "应同步 SQLite Cookies-shm");
+  assert.strictEqual(run.copiedLocalState, '{"os_crypt":{"encrypted_key":"K1"}}', "应同步父级 Local State 密钥文件");
+}
+
+// LIVE-BUG-01: 七猫排行榜页面热度行末尾带 iconfont 私有区字形（如「109.0 万 热度 \uE64B」），
+// 解析器必须正常提取热度且绝不能把热度行漏进简介。
+function testQimaoRankHeatStripsPuaIcons() {
+  const qimao = loadFresh(path.join(repoRoot, "skills/story-long-scan/scripts/qimao-rank-scraper.js"));
+  assert.strictEqual(typeof qimao.extractBooksFromTextJS, "function");
+  const innerText = [
+    "男生榜",
+    "大热榜",
+    "日榜",
+    "1",
+    "大周司农",
+    "墨青",
+    "历史",
+    "架空历史",
+    "连载中",
+    "120.5万字",
+    "这是第一本书的正常简介。",
+    "最近更新 第88章 丰收",
+    "109.0 万 热度 \uE64B",
+    "2",
+    "新书测试",
+    "作者乙",
+    "都市",
+    "都市脑洞",
+    "连载中",
+    "8500字",
+    "第二本书简介。",
+    "8500 热度\uE64A",
+    "下一页",
+  ].join("\n");
+  const books = JSON.parse(
+    require("vm").runInNewContext(qimao.extractBooksFromTextJS(), {
+      document: { body: { innerText } },
+    })
+  );
+  assert.strictEqual(books.length, 2, `期望 2 本书，实际 ${books.length}`);
+  assert.strictEqual(books[0].heat, "109.0万");
+  assert.strictEqual(books[0].desc, "这是第一本书的正常简介。");
+  assert(!books[0].desc.includes("热度"), `热度不得漏进简介: ${books[0].desc}`);
+  assert.strictEqual(books[1].heat, "8500");
+  assert.strictEqual(books[1].desc, "第二本书简介。");
+}
+
+// LIVE-BUG-02: 晋江排行榜页顶部搜索/筛选栏包含「古代言情」「多元」等频道同名项及「-范围-」「-视角-」等 UI 文本；
+// 解析器必须校验 novelid 锚点，绝不把筛选 UI 吐成假书目，同时保留含「投」字的真实书名。
+function testJjwxcRankSkipsFilterUiWithoutNovelId() {
+  const jjwxc = loadFresh(path.join(repoRoot, "skills/story-long-scan/scripts/jjwxc-rank-scraper.js"));
+  assert.strictEqual(typeof jjwxc.extractRankDataJS, "function");
+  const innerText = [
+    "晋江文学城",
+    "古代言情",
+    "-范围-",
+    "全站",
+    "完结半价",
+    "VIP库",
+    "多元",
+    "-视角-",
+    "男主",
+    "女主",
+    "-时代-",
+    "近代现代",
+    "收入金榜",
+    "古代言情",
+    "春日宴",
+    "作者甲",
+    "投桃报李",
+    "作者乙",
+    "多元",
+    "异界纪事",
+    "作者丙",
+    "榜单说明",
+  ].join("\n");
+  const anchors = [
+    { getAttribute: () => "/onebook.php?novelid=101", innerText: "春日宴" },
+    { getAttribute: () => "/onebook.php?novelid=102", innerText: "投桃报李" },
+    { getAttribute: () => "/onebook.php?novelid=103", innerText: "异界纪事" },
+    { getAttribute: () => "/onebook.php?novelid=999", innerText: "路人向《春日宴》投了1个地雷" },
+  ];
+  const parsed = JSON.parse(
+    require("vm").runInNewContext(jjwxc.extractRankDataJS(), {
+      document: {
+        body: { innerText },
+        querySelectorAll: (sel) => (sel === "a" ? anchors : []),
+      },
+    })
+  );
+  const byName = Object.fromEntries(parsed.channels.map((c) => [c.name, c.books]));
+  assert.deepStrictEqual(byName["古代言情"], [
+    { title: "春日宴", author: "作者甲", novelid: "101" },
+    { title: "投桃报李", author: "作者乙", novelid: "102" },
+  ]);
+  assert.deepStrictEqual(byName["多元"], [
+    { title: "异界纪事", author: "作者丙", novelid: "103" },
+  ]);
+}
+
+function testCiweimaoAndCdpArgumentValidation() {
+  const ciweimaoPath = path.join(repoRoot, "skills/story-long-scan/scripts/ciweimao-rank-scraper.js");
+  const badType = spawnSync(process.execPath, [ciweimaoPath, "--type", "invalid-rank"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.strictEqual(badType.status, 1, "ciweimao 未知 --type 应立刻以退出码 1 失败");
+  assert.match(badType.stderr, /未知 --type: invalid-rank/, `应报未知 --type，实际：${badType.stderr}`);
+
+  const setupPath = path.join(repoRoot, "skills/browser-cdp/scripts/setup-cdp-chrome.js");
+  const inlineOk = spawnSync(process.execPath, [setupPath, "--port=9333", "--profile=Profile 1", "--dry-run"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  // If Chrome isn't installed on a headless CI box it exits 1 after parsing args; on macOS with Chrome it exits 0.
+  assert(inlineOk.status === 0 || inlineOk.status === 1, `setup-cdp-chrome 应接受 --port= 与 --profile=，实际 status=${inlineOk.status} stderr=${inlineOk.stderr}`);
+  assert.match(inlineOk.stdout, /CDP 端口: 9333 \| profile: Profile 1/, `应解析出端口与 profile，实际：${inlineOk.stdout}`);
+
+  const dupPort = spawnSync(process.execPath, [setupPath, "9222", "--port", "9333", "--detect-only"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.strictEqual(dupPort.status, 2, "重复端口应退出 2");
+  assert.match(dupPort.stderr, /重复指定端口参数/);
+
+  const badProfile = spawnSync(process.execPath, [setupPath, "--profile=../evil", "--detect-only"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.strictEqual(badProfile.status, 2, "路径穿越 --profile= 应退出 2");
+  assert.match(badProfile.stderr, /名称非法/);
+}
+
 testCdpUtils(longUtilsPath);
 testWindowsInvocationBuilder(longUtilsPath);
 testLocalDateStamp(longUtilsPath);
@@ -2253,10 +2582,14 @@ testCliResultGate(longUtilsPath);
 testJjwxcDetailFailureIsolation();
 testQidianRankIsolation();
 testQidianFieldContractAndDescriptionLimit();
+testQidianQualityFlagsMissingHeat();
+testRankQualityHeaders();
 testQidianCaptchaCheckIgnoresBookText();
 testQidianLibraryFontDecoding();
 testQidianLibraryPagingE2E();
 testQimaoPeriodPlan();
+testQimaoRankHeatStripsPuaIcons();
+testJjwxcRankSkipsFilterUiWithoutNovelId();
 testQimaoPartialTargetStatus();
 testQimaoLibraryPagedCollection();
 testQimaoLibraryPageFailures();
@@ -2273,4 +2606,6 @@ testCdpRejectsPortHeldOutsideSpawnedTree();
 testCdpRejectsUnverifiableIdentity();
 testCdpAcceptsPortHeldByLaunchedChildProcess();
 testCdpResetSucceedsWhenPortActuallyFrees();
+testCdpIncrementalRefreshCopiesWalAndLocalState();
+testCiweimaoAndCdpArgumentValidation();
 console.log("OK: scan runtime uses shell-safe CDP calls and side-effect-free scraper modules");

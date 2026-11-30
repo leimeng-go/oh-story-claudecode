@@ -17,6 +17,7 @@ skills/
 ├── story-short-scan/        # 短篇扫榜
 ├── story-deslop/            # 去AI味
 ├── story-review/            # 多视角审查
+├── story-publish/           # 发布资料准备
 ├── story-cover/             # 封面生成
 └── browser-cdp/             # 浏览器操控
 scripts/                       # 开发守卫 / 测试 / 代码生成（完整索引见 scripts/README.md）
@@ -52,7 +53,7 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 ## 维护者指引与决策笔记
 
 - 仓库根的 [AGENTS.md](AGENTS.md) 是给维护本仓库的 coding agent 读的开发指引（改动前必知的硬规矩、验证入口、笔记规则）；`CLAUDE.md` 只有一行 `@AGENTS.md`，不维护第二份正文。它与 story-setup 部署到用户写作项目的 `AGENTS.md` / `CLAUDE.md` 无关。
-- 非平凡改动要在 `.agents/notes/{proposed,implemented,rejected}/{feature,bug-fix,simplification,architecture,process,testing}/yyyy-mm-dd-topic.md` 留一篇决策笔记（Problem / Decision 或 Proposal / Alternatives considered / Consequences），规则全文见 AGENTS.md「重要改动必须留笔记」；格式由 `scripts/check-agent-notes.py` 在 CI 守卫。检索：`rg --hidden <关键词> .agents/notes/`。
+- 非平凡改动要在 `.agents/notes/{proposed,implemented,rejected}/{feature,bug-fix,simplification,architecture,process,testing}/yyyy-mm-dd-topic.md` 留一篇决策笔记（Problem / Decision 或 Proposal / Alternatives considered / Consequences），规则全文见 AGENTS.md「重要改动必须留笔记」，由评审把关。检索：`rg --hidden <关键词> .agents/notes/`。
 
 ## 如何贡献
 
@@ -71,121 +72,91 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 
 ## CI 检查
 
-PR 自动运行 `.github/workflows/cross-platform.yml`。static-check job 跑以下检查（全部强制）：
+PR 自动运行 `.github/workflows/cross-platform.yml`，拆为两个 job：`repo-lint-and-adapters`（Linux）与 `cross-platform-runtime`（Linux / Windows / macOS 矩阵，统一 Node 22）。代表性检查包括：
 
-- `scripts/static-check.sh` — 结构化解析 frontmatter、精确 Markdown 路径/锚点、Agent 引用与 references 可达性；除基础组件 `browser-cdp` 外禁止跨 Skill 文件引用（作者汇报模板的工程黑话由下方 `check-author-reports.py` 单独守卫）
-- `python3 scripts/skill-numbering.py check` — 工作流编号连续性、引用可绑定性及小数标签守卫
-- `python3 scripts/check-agent-notes.py` — `.agents/notes/` 决策笔记的目录布局、`Status` 与所在目录一致、必需小节；`python3 scripts/test-agent-notes.py` 为其行为回归
-- `python3 scripts/check-author-reports.py` — `<!-- author-report -->` 标记的作者报告模板不含脚本名、字段名、flag、严重度代号等工程黑话（`--self-test` 为其正反例回归）
-- `scripts/check-current-skill-contracts.sh` — 按 `scripts/current-contract.json` 校验当前版本 / Phase / schema / 主产物 / 细纲契约，并拦截历史路径与静默兼容分支
-- `python3 scripts/test-current-skill-contracts.py` — current-contract manifest 与主产物 fail-fast 语义回归
-- `scripts/check-doc-budget.sh` — 热路径 SKILL/references/agent 模板的字数预算（按 `scripts/doc-budget.json`），防每次会话都要付的规则文本无声膨胀
-- `scripts/check-hook-regex-sync.sh` — hook 伏笔状态检测行为
-- `scripts/check-shared-files.sh` — 共享 runtime 资产清单 + 跨 skill reference 副本一致性
-- `scripts/check-scan-runtime-policy.sh` — scraper 本地日期依赖与 CDP 源码策略守卫
-- `python3 scripts/test-scan-runtime-policy.py` — 验证无关/死代码关键词不能骗过 scan/browser 策略守卫
+- `python3 scripts/lint-repo.py` — 仓库统一静态守卫（支持 `--only static|contracts|shared|numbering|agent-refs`）：
+  - `static`：结构化解析 frontmatter、精确 Markdown 路径/锚点、Agent 引用与 references 可达性；除基础组件 `browser-cdp` 外禁止跨 Skill 文件引用
+  - `contracts`：按 `scripts/current-contract.json` 校验版本锚点（`setup_skill_version` / `agents_version`）、`progress_schema_version`、`demo/` 主产物非空与 `quality-rubric.md` 维度一致性
+  - `shared`：共享 runtime 资产清单（`sync-shared-assets.py check`）+ 跨 skill reference 副本一致性（`shared-references.py check`）+ 部署 Agent 资料前缀、profile 与可达性（可单独用 `--only agent-refs` 跑后者）
+  - `numbering`：禁止 `skills/**/*.md` 中出现 `Step 1.5` / `Phase 2.1` / `Stage 0.5` 等小数工作流标签
+- `node scripts/check-doc-budget.mjs` — 热路径 SKILL/references/agent 模板的字数预算（按 `scripts/doc-budget.json`），防每次会话都要付的规则文本无声膨胀
+- `python3 scripts/test-static-check.py` / `python3 scripts/test-current-skill-contracts.py` / `python3 scripts/test-doc-budget.py` / `python3 scripts/test-shared-assets.py` / `python3 scripts/test-shared-references.py` — 仓库守卫行为回归
+- `python3 scripts/test-handoff-contracts.py` — 跨 skill 交接契约回归（拆文、扫榜、导入产物到写作端，写作端平台到审稿，派助手与派写手去味的字段和标签）
+- `node --test scripts/test-ai-patterns.mjs scripts/test-degeneration.mjs scripts/test-outline-copy.mjs` — AI 句式、模型退化、细纲照搬检测器原生 Node 回归
 - `python3 scripts/test-scan-aggregate.py` — 扫榜聚合脚本的解析、去重、分布与抽样行为回归
 - `scripts/check-story-setup-deployment.sh` — story-setup 部署完整性
-- `python3 scripts/test-plugin-packaging.py` — 通过公开 CLI 对 catalog/manifest 做黑盒变异回归
-- `scripts/check-claude-adapter.sh` — Claude marketplace、根 plugin manifest 与 13 个 skill 自动发现检查；可选真实 CLI 生命周期
-- `scripts/check-opencode-adapter.sh` — OpenCode adapter 同步、commands/agents 结构与 plugin 真实行为检查
-- `scripts/check-openclaw-skills.sh` — OpenClaw 单行 frontmatter、`metadata.openclaw` 与可选真实 CLI 发现检查
-- `scripts/check-codex-adapter.sh` — Codex repo skills symlink、custom-agent TOML、hook 生成确定性与 launcher 契约
-- `scripts/test-codex-hooks.sh` — Codex hooks 合成事件测试
-- `scripts/check-antigravity-adapter.sh` — Antigravity 项目 Skills 物化、Markdown agents、Always-On Rule、named-group Hooks 与合并/行为回归
-- `node scripts/test-antigravity-hooks.mjs` — Antigravity 官方 Hook I/O、artifact 桥接和 Stop 单次续跑测试
-- `scripts/check-zcode-adapter.sh` — ZCode plugin/marketplace、13 Skills/Commands、受支持 Hook 事件与部署锚点检查
-- `scripts/test-zcode-hooks.sh` — ZCode 严格 JSON Hook 契约、正文守卫、连续性与跨平台 Node runner 测试
-- `python3 scripts/test-storyctl.py` — `visible_chars_v1` 计数、双层区间、结构化 CLI 与 demo 同口径证据的运行时行为回归
+- `python3 scripts/check-plugin-packaging.py` + `python3 scripts/test-plugin-packaging.py` — Claude/ZCode/Reasonix catalog 与 manifest 打包检查及黑盒变异回归
+- 七个宿主适配检查：`check-claude-adapter.sh`、`check-codex-adapter.sh`、`check-antigravity-adapter.sh`、`check-opencode-adapter.sh`、`check-openclaw-skills.sh`、`check-zcode-adapter.sh`、`check-reasonix-adapter.sh`
+- Hook 行为回归（Claude / Codex / OpenCode / Antigravity / ZCode 五端统一基于 Node.js 18+ 共享核 `story_hook_core.js`）：`node --test scripts/test-story-hook-core.mjs scripts/test-claude-hooks.mjs scripts/test-codex-hooks.mjs scripts/test-antigravity-hooks.mjs scripts/test-zcode-hooks.mjs`、`node --experimental-strip-types --test scripts/test-opencode-plugin.mjs`
+- 核心运行时回归：`test-storyctl.py`、`test-writer-pipeline.py`、`test-chapter-completion-lifecycle.py`、`test-tracking-commit.py`、`test-author-memory-commit.py`、`test-long-analyze-runtime.py`、`test-publish-format.py`、`test-style-precedence.py`
 - 采集脚本 `node --check` 语法校验
 
-以上为代表性列举；**强制清单按 `.github/workflows/cross-platform.yml` 为准**，每个脚本的用途与触发时机见 [scripts/README.md](scripts/README.md)。另有 `.github/workflows/cli-compat.yml` 在相关 PR、每周定时和手动触发时安装官方当前版本，真实运行 Claude Code、Codex、OpenCode、OpenClaw 的无鉴权 smoke。
+以上为代表性列举；**强制清单按 `.github/workflows/cross-platform.yml` 为准**，每个脚本的用途与触发时机见 [scripts/README.md](scripts/README.md)。另有 `.github/workflows/cli-compat.yml` 在每周定时和手动触发时安装官方当前版本，真实运行 Claude Code、Codex、OpenCode、OpenClaw、Reasonix 的无鉴权 smoke。
 
-另有 windows / macos job 跑 `python3 scripts/check-plugin-packaging.py`（Claude/ZCode catalog、原生 manifest、统一 bundle 身份、版本与 13 个根 Skills 检查）与跨平台回归，并验证 cdp-utils 加载与 setup 脚本 dry-run。
-
-提交前建议按 Linux CI 的强制清单本地跑一遍：
+提交前建议在本地跑一遍与改动相关的守卫与回归：
 
 ```bash
-bash scripts/static-check.sh
+python3 scripts/lint-repo.py
+node scripts/check-doc-budget.mjs
 python3 scripts/test-static-check.py
-python3 scripts/check-agent-notes.py
-python3 scripts/check-author-reports.py --self-test
-python3 scripts/check-author-reports.py
-python3 scripts/skill-numbering.py check
-bash scripts/test-skill-numbering.sh
-bash scripts/check-current-skill-contracts.sh
 python3 scripts/test-current-skill-contracts.py
-bash scripts/check-doc-budget.sh
-bash scripts/check-hook-regex-sync.sh
-bash scripts/check-shared-files.sh
+python3 scripts/test-handoff-contracts.py
+python3 scripts/test-doc-budget.py
 python3 scripts/test-shared-assets.py
 python3 scripts/test-shared-references.py
+python3 scripts/test-agent-permissions.py
+python3 scripts/check-plugin-packaging.py
+python3 scripts/test-plugin-packaging.py
+node --test scripts/test-ai-patterns.mjs scripts/test-degeneration.mjs scripts/test-outline-copy.mjs
 node scripts/test-normalize-punctuation.js
-python3 scripts/test-style-precedence.py
 node scripts/test-scan-runtime.js
-bash scripts/check-scan-runtime-policy.sh
-python3 scripts/test-scan-runtime-policy.py
-python3 scripts/test-scan-aggregate.py
-bash scripts/test-ai-patterns.sh
 node scripts/test-phase2-contract.js
 node scripts/test-delivery-contract.js
-node scripts/check-reference-gates.js
 node scripts/test-outline-contract.js
-bash scripts/test-degeneration.sh
-bash scripts/test-prose-backstop-hook.sh
-bash scripts/test-prose-net-parity.sh
-bash scripts/test-story-continuity.sh
+python3 scripts/test-publish-format.py
+python3 scripts/test-writer-pipeline.py
+python3 scripts/test-style-precedence.py
+python3 scripts/test-tracking-commit.py
 python3 scripts/test-storyctl.py
+python3 scripts/test-chapter-completion-lifecycle.py
 python3 scripts/test-author-memory-commit.py
+python3 scripts/test-long-analyze-runtime.py
+python3 scripts/test-scan-aggregate.py
 bash scripts/check-story-setup-deployment.sh
-python3 scripts/test-plugin-packaging.py
 bash scripts/check-claude-adapter.sh
 bash scripts/check-codex-adapter.sh
+bash scripts/check-antigravity-adapter.sh
 bash scripts/check-opencode-adapter.sh
 bash scripts/check-openclaw-skills.sh
-bash scripts/test-codex-hooks.sh
-bash scripts/check-python-invocation.sh
-bash scripts/check-hook-locale-safety.sh
-bash scripts/test-hook-encoding-portable.sh
-bash scripts/test-charcount-portable.sh
-bash scripts/test-charcount-portable.sh --stub
+bash scripts/check-zcode-adapter.sh
+bash scripts/check-reasonix-adapter.sh
+node --test scripts/test-story-hook-core.mjs scripts/test-claude-hooks.mjs scripts/test-codex-hooks.mjs scripts/test-antigravity-hooks.mjs scripts/test-zcode-hooks.mjs
+node --experimental-strip-types --test scripts/test-opencode-plugin.mjs
 
 # 可选真实 CLI smoke（需分别安装对应 CLI）
 CLAUDE_REAL_CHECK=1 bash scripts/check-claude-adapter.sh
 bash scripts/test-codex-cli-e2e.sh
 bash scripts/test-opencode-cli-e2e.sh
 OPENCLAW_REAL_CHECK=1 bash scripts/check-openclaw-skills.sh
+REASONIX_REAL_CHECK=1 bash scripts/check-reasonix-adapter.sh
 ```
 
 ## 工作流编号规范
 
-新增或调整流程步骤时，显式标题使用 `Step 1`、`Step 2` 这类连续整数；不要为了插入步骤创建 `Step 1.5` / `Phase 2.1` / `Stage 0.5`，也不要在 `SKILL.md` 用 `### 2.1` 或 `- 2.1` 代替明确的工作流标题。`references/` 手册自身的 `3.1` 章节/列表号不受此规则影响。
-
-修改编号前先预览，再写入并复查：
-
-```bash
-python3 scripts/skill-numbering.py audit
-python3 scripts/skill-numbering.py fix --dry-run
-python3 scripts/skill-numbering.py fix --write
-python3 scripts/skill-numbering.py check
-```
-
-自动修复只重排显式 Step 标题及可无歧义绑定的引用。无法绑定的 fractional Step 引用或一对多映射会让整个写入在落盘前失败；Phase、裸编号标题和 bullet 子步骤需要按语义手工命名。完整算法与局部路径用法见 [scripts/README.md](scripts/README.md#工作流编号维护)。
+新增或调整流程步骤时，显式标题使用 `Step 1`、`Step 2` 这类连续整数；不要为了插入步骤创建 `Step 1.5` / `Phase 2.1` / `Stage 0.5`。由 `python3 scripts/lint-repo.py --only numbering` 在 CI 中守卫。
 
 涉及 agent/skill/plugin/hook 协议的断言必须先核对对应项目官方文档，再以真实 CLI 输出复核；不要从其他 agent 的相似字段推断。
 
 ## 共享文件规范
 
-部分文件跨 skill 共享（如 banned-words.md、expression.md），修改时必须同步所有副本。
+部分文件跨 skill 共享（如 banned-words.md、deslop-guide.md），修改时必须同步所有副本。
 
 - runtime 脚本的唯一源/目标定义在 `scripts/shared-assets.json`；先改 `source`，再运行 `python3 scripts/sync-shared-assets.py sync`。
 - 同名 runtime 脚本只能属于一个 canonical group，且每个 target 必须保留 source basename；禁止用改名 target 绕过单一 owner。
 - reference 文档的 canonical source、部署副本与目录镜像显式定义在 `scripts/shared-references.json`；先改 source，再运行 `python3 scripts/shared-references.py sync`。reference target 可用语义别名，但必须在 manifest 逐路径登记。
-- `check-shared-files.sh` 同时验证两个 manifest 的管理路径不重叠；reference 文档只登记在 `shared-references.json`。
+- `python3 scripts/lint-repo.py --only shared` 同时验证两个 manifest 的管理路径不重叠、runtime/reference 副本一致以及部署 Agent 的引用前缀与可达性；reference 文档只登记在 `shared-references.json`。
 - `shared-references.py check` 还会按内容哈希扫描未登记的跨 Skill 精确副本；目录镜像的 `files` 必须完整覆盖 source tree，新增文件不能绕过 manifest。
-- `check-reference-similarity.py` 会扫描跨 Skill 近似副本；仍需独立演化的历史派生文件必须在 `derived_groups` 登记成员与分化理由。新增副本必须选择“登记同步”或“形成真正独立内容”，不能靠改名绕过 owner。
-- `story-short-analyze` 的 `analysis-short-*` 是源文观察标尺，不是写作 playbook；禁止重新引入长篇节点、卷级循环、推荐结构百分比或“每章必备”口令。由 `check-short-analysis-scope.py` 守卫。
-- 提交前统一运行 `bash scripts/check-shared-files.sh`；未在 manifest 登记的重名 runtime 脚本会直接失败。
+- 提交前统一运行 `python3 scripts/lint-repo.py`；未在 manifest 登记的重名 runtime 脚本会直接失败。
 
 ### 知识库贡献
 
@@ -204,7 +175,7 @@ python3 scripts/skill-numbering.py check
 - **中文**：所有内容用中文
 - **补丁置换**：修事故往热路径（`scripts/doc-budget.json` 登记的文件）加规则时，同一提交删除或合并等量旧规则；删不动才调高预算，并在对应 `why` 里写明事故来源与为什么这条值得每个用户每章都付。这类补丁规则每个大版本发布前复审一次，已被脚本或 hook 确定性覆盖的删掉
 - **按角色计加载量**：agent 实际每次调用要读的文件登记为带 `agent` 字段的预算路径；模板 frontmatter 的 `skills:` 预加载由守卫自动计入，带预加载却没登记路径的模板直接红。每次调用（含每条分支与每组叠加）不超过 `path_ceiling.limit`（35K 去空白字符），豁免只列进 `path_ceiling.exempt` 并写明原因。登记语义：`files` 里写 `文件#小节标题` 只计那一节；`generated` 由拼包脚本运行后计量；`branches` 默认互斥，会在同一次调用里同时发生的写进 `stacking.slots`（每槽至多一条，槽间叠加，守卫枚举取最坏）
-- **报告写给作者**：给作者看的报告/消息模板写在普通 ```` ```md ```` 围栏里，上一行加 `<!-- author-report -->` 标记（围栏信息串写成 `author-report` 时模型会把围栏原样回给作者，守卫拒收），只讲做了什么、发现了什么（附原文）、要作者决定什么、下一步；脚本名、字段名、flag、严重度代号和裸编号不进模板，确需保留的执行细节放块尾一行「技术备注：」。由 `check-author-reports.py` 守卫
+- **报告写给作者**：给作者看的报告/消息模板只讲做了什么、发现了什么（附原文）、要作者决定什么、下一步；不写脚本名、字段名、flag、严重度代号和内部编号，由评审把关。
 
 ## 提交流程
 
@@ -218,7 +189,7 @@ fork → branch → commit → PR → review → merge
 
 ## Plugin 打包与版本锚点
 
-Claude Code 与 ZCode 都发布单一 `oh-story` bundle，bundle 从仓库根暴露全部 13 个 Skills；不要恢复按 Skill 拆成 13 个 catalog 条目的旧结构。两个 marketplace 自身的名字按平台保持不同：Claude 为 `oh-story-skills`，ZCode 根 catalog 为 `oh-story-zcode`。两边 catalog 都只能有一个 `name: oh-story`、`source: ./` 的条目，其版本须与对应原生 manifest 一致。
+Claude Code 与 ZCode 都发布单一 `oh-story` bundle，bundle 从仓库根暴露全部 14 个 Skills；不要恢复按 Skill 拆成 13 个 catalog 条目的旧结构。两个 marketplace 自身的名字按平台保持不同：Claude 为 `oh-story-skills`，ZCode 根 catalog 为 `oh-story-zcode`。两边 catalog 都只能有一个 `name: oh-story`、`source: ./` 的条目，其版本须与对应原生 manifest 一致。
 
 `agents_version` 在 release 时取上一个发布 tag 的值加 1；开发分支已提前使用该目标值时保持不变，不随 PR 合并次数累加。发布前核对 `scripts/current-contract.json`、部署提示与生成模板的一致性。
 
@@ -278,11 +249,11 @@ bash scripts/test-opencode-cli-e2e.sh  # 可选：需要本机已安装 OpenCode
 1. 将 `templates/agents/` 下的 Claude Code agent 转换为 opencode 格式，写入 `opencode/agents/`
 2. 将 `CLAUDE.md.tmpl` 复制到 `opencode/AGENTS.md.tmpl`，替换 `.claude/` 路径引用
 3. 输出同步结果摘要
-4. 可选真实 CLI e2e 在临时项目里验证 13 个 skills / slash commands、7 个 agents、`story-hooks.ts` 插件状态为 active，并用 mock 模型在真实运行时验证写正文守卫、写后兜底与压缩前注入
+4. 可选真实 CLI e2e 在临时项目里验证 14 个 skills / slash commands、7 个 agents、`story-hooks.ts` 插件状态为 active，并用 mock 模型在真实运行时验证写正文守卫、写后兜底与压缩前注入
 
 ### CI 检测
 
-PR 中如果修改了 Claude Code 模板文件，CI 会自动检测 opencode 模板是否同步，并额外检查 13 个 command、7 个 agent 的结构以及 `plugin.ts` 的实际守卫/收尾行为。`cli-compat.yml` 安装 `@opencode/cli@latest` 跑真实 CLI e2e 与运行时权限测试。如果 CI 报错，请在本地运行同步脚本和 `bash scripts/check-opencode-adapter.sh`，再提交结果。
+PR 中如果修改了 Claude Code 模板文件，CI 会自动检测 opencode 模板是否同步，并额外检查 14 个 command、7 个 agent 的结构以及 `plugin.ts` 的实际守卫/收尾行为。`cli-compat.yml` 安装 `@opencode/cli@latest` 跑真实 CLI e2e 与运行时权限测试。如果 CI 报错，请在本地运行同步脚本和 `bash scripts/check-opencode-adapter.sh`，再提交结果。
 
 ### 手动维护的部分
 
@@ -303,14 +274,12 @@ PR 中如果修改了 Claude Code 模板文件，CI 会自动检测 opencode 模
 **Glob 不搜索隐藏目录**：opencode 的 Glob 工具不搜索 `.opencode/` 目录，这导致了以下设计决策：
 
 - **agent-references** 部署到 `skills/story-setup/references/agent-references/`（非隐藏），而非 `.opencode/skills/`
-- **agent 文件** 双份部署：`.opencode/agents/`（opencode 系统使用）+ `agents/`（Glob 可见副本）
-- **subagent 检测**：所有 spawn agent 的 skill（story-review、story-long-write、story-deslop、story-import、story-long-analyze、story-short-write）只检查当前运行时的 canonical 目录：Claude `.claude/agents/`、OpenCode `.opencode/agents/`、Codex `.codex/agents/`、Antigravity `.agents/agents/`；不得因其他端文件存在而误判。ZCode 3.3.4 与 OpenClaw Phase 1 不部署项目 agents，走 solo/direct fallback。
+- **agent 文件** 仅部署到 `.opencode/agents/`（不复制冗余副本）
+- **subagent 检测**：所有 spawn agent 的 skill（story、story-review、story-long-write、story-deslop、story-import、story-long-analyze、story-short-write）只检查当前运行时的 canonical 目录：Claude `.claude/agents/`、OpenCode `.opencode/agents/`、Codex `.codex/agents/`、Antigravity `.agents/agents/`；不得因其他端文件存在而误判。ZCode 从已启用插件的运行时注册检查同名角色，不要求 `.zcode/agents/`；仅角色或工具不可用才降级。OpenClaw Phase 1 不部署项目 agents，走 solo/direct fallback。
 
-**插件在后台服务里运行**：2.x 由一个后台服务进程服务多个项目，插件里的 `process.cwd()` 不是用户项目；项目根与相对路径起点一律取 `ctx.location.directory`（其 git toplevel）。压缩前注入用 `ctx.session.hook("compaction")` 往摘要请求的 `system` 追加写作上下文位置。
+**插件在后台服务里运行**：2.x 由一个后台服务进程服务多个项目，插件里的 `process.cwd()` 不是用户项目；项目根与相对路径起点一律取 `ctx.location.directory`（其 git toplevel）。通过共享 `story_hook_core.js` 完成五端一致的 `agents_version` 过期提醒与书目发现（自动跳过 `拆文库/` 与 `对标/`）：会话首轮请求前用 `ctx.session.hook("context")` 往主会话 `system` 注入部署状态、当前书目上下文位置、`continuityFindings`（连续性缺口提醒，子代理跳过）及写前暂存的非阻断软提醒（`pendingPreWriteWarnings`，如上一章未提交、上章毒句式或手改状态修订）；压缩前注入用 `ctx.session.hook("compaction")` 往摘要请求的 `system` 追加写作上下文位置。
 
-**session-start 系统提示注入未接入**：2.x 的 `ctx.session.hook("context")` 可在每次模型请求前改 system，但本适配尚未接入会话开始的部署状态与写作进度提示。用户可手动运行 `/story-setup` 查看状态。
-
-**其它 hook 差异**：`detect-gaps`（缺口检测）插件未移植，会话开始不注入提示（仅保留 compact 摘要与写正文前的大纲守卫）；`session-end` opencode 无等价事件、暂不支持；`validate-commit` 改用 git 原生 `pre-commit` hook（适用于所有 CLI）。
+**其它 hook 差异**：`execute.after` 覆盖 `write`、`edit`、`patch` 与 `shell` 重定向写正文的落盘兜底检测，并在 `shell` 执行 `git commit` 时补齐暂存区 Markdown 角色属性硬编码提醒（与 git 原生 `pre-commit` hook 自动去重）；`session-end` 因 OpenCode 无等价事件暂不支持。
 
 ### OpenCode 使用注意事项
 
@@ -335,7 +304,7 @@ bash scripts/check-openclaw-skills.sh
 OPENCLAW_REAL_CHECK=1 bash scripts/check-openclaw-skills.sh  # 本机安装 openclaw 时可选
 ```
 
-`OPENCLAW_REAL_CHECK=1` 会用临时 profile + 临时 workspace 创建隔离 agent，确认 OpenClaw CLI 能从 workspace `skills/` 发现 13 个 story skill；脚本结束后清理临时 profile。
+`OPENCLAW_REAL_CHECK=1` 会用临时 profile + 临时 workspace 创建隔离 agent，确认 OpenClaw CLI 能从 workspace `skills/` 发现 14 个 story skill；脚本结束后清理临时 profile。
 
 ### OpenClaw 已知边界
 
@@ -347,10 +316,10 @@ OPENCLAW_REAL_CHECK=1 bash scripts/check-openclaw-skills.sh  # 本机安装 open
 
 Antigravity 2.0 与 `agy` CLI 共用 `.agents/` workspace customization，但发版前仍建议分别实机 smoke test。支持面全部由 `story-setup` 部署到写作项目，部署器不写 `~/.gemini/`：
 
-- 13 个 Skills 物化到真实 `.agents/skills/{name}/`。`deploy-antigravity-skills.py` 只替换已知名称、保留用户 Skills；现有 symlink 默认 fail-closed，只有用户明确同意才迁移，且不得沿链接写到目标目录。
+- 14 个 Skills 物化到真实 `.agents/skills/{name}/`。`deploy-antigravity-skills.js` 只替换已知名称、保留用户 Skills；现有 symlink 默认 fail-closed，只有用户明确同意才迁移，且不得沿链接写到目标目录。
 - 7 个 custom subagents 由 Claude Markdown 真源在部署时生成到 `.agents/agents/agent-name/agent.md`（`agent-name` 替换为实际名称）。工具名必须来自官方清单，调用用 `invoke_subagent` + 同名 `TypeName`；生成器只替换 7 个已知定义并保留其他用户 agent。
 - Always-On Rule 固定为 `.agents/rules/oh-story.md`，文件必须小于 12,000 字符。它负责 skill 路由和 compact 后重新读取 `追踪/上下文.md`；不要假设 Antigravity 有 Claude 的 PreCompact/PostCompact。
-- `.agents/hooks.json` 是顶层 named-group mapping。合并器只替换 `oh-story` group，保留所有用户 groups。当前注册 `PreToolUse`、`PostToolUse`、`PreInvocation`、`Stop`：PreToolUse 必须输出 `decision`，PostToolUse 必须精确输出 `{}`；写后 findings 存到本会话 `artifactDirectoryPath`，下一次 PreInvocation 注入，Stop 最多强制 continue 一次。
+- `.agents/hooks.json` 是顶层 named-group mapping。合并器只替换 `oh-story` group，保留所有用户 groups。当前注册 `PreToolUse`、`PostToolUse`、`PreInvocation`、`Stop`：PreToolUse 必须输出 `decision`，PostToolUse 必须精确输出 `{}`；写后 findings 存到本会话 `artifactDirectoryPath`，下一次 PreInvocation 注入；Stop 仅在存在确定性硬伤 findings（`<200B`、截断、拒答、占位符、工程词泄露、相邻复读）时最多强制 continue 一次，纯风格/毒句式提示不触发续跑。
 - `.agents/hooks/` 只管理 `story_antigravity_hook.js` 与共享 `story_hook_core.js`；后者由 `scripts/shared-assets.json` 锁字节一致，不手改副本。Hook 依赖 PATH 中的 Node。
 
 检查步骤：
@@ -362,41 +331,44 @@ python3 scripts/test-antigravity-hook-merge.py
 node scripts/test-antigravity-hooks.mjs
 ```
 
-若本机装有当前 Antigravity 2.0 / `agy`，再在临时写作项目运行一次 `story-setup`，新开 conversation，用 `/skills`、`/agents`、`/hooks` 验发现，并分别验证 IDE 与交互式 CLI。print 模式 `agy -p` 必须带 `--add-dir "$PWD"`：实测 agy 1.2.10 带上它会加载工作区 `.agents/`（13 个 skills、7 个 agents 与 hooks），不带则都不加载，可能把普通模型输出写进 `~/.gemini/antigravity-cli/scratch/`。测试后检查并清理意外 scratch 产物。自动化不读写用户 global customization，也不替代这个实机步骤。
+若本机装有当前 Antigravity 2.0 / `agy`，再在临时写作项目运行一次 `story-setup`，新开 conversation，用 `/skills`、`/agents`、`/hooks` 验发现，并分别验证 IDE 与交互式 CLI。print 模式 `agy -p` 必须带 `--add-dir "$PWD"`：实测 agy 1.2.10 带上它会加载工作区 `.agents/`（14 个 skills、7 个 agents 与 hooks），不带则都不加载，可能把普通模型输出写进 `~/.gemini/antigravity-cli/scratch/`。测试后检查并清理意外 scratch 产物。自动化不读写用户 global customization，也不替代这个实机步骤。
 
 ## ZCode 适配维护
 
 ZCode 采用「原生 plugin + `story-setup` workspace 部署」双入口：
 
-- `.zcode-plugin/plugin.json` 与根 `marketplace.json` 以同名同版本的单一 `oh-story` bundle 暴露 13 Skills、13 Commands 和 ZCode Hooks；catalog 自身名保持 `oh-story-zcode`，条目的插件版本必须与 `skills/story/VERSION` 同步。
-- `skills/story-setup/references/zcode/` 是 workspace 部署模板，包含 `AGENTS.md.tmpl`、Commands、`config.json.patch` 与无第三方依赖的 Node Hook runner。
+- `.zcode-plugin/plugin.json` 与根 `marketplace.json` 以同名同版本的单一 `oh-story` bundle 暴露 14 Skills、14 Commands、7 个插件角色和 ZCode Hooks；catalog 自身名保持 `oh-story-zcode`，条目的插件版本必须与 `skills/story/VERSION` 同步。
+- `skills/story-setup/references/zcode/` 是 workspace 部署模板，包含 `AGENTS.md.tmpl`、Commands、生成的插件 Agents、`config.json.patch` 与无第三方依赖的 Node Hook runner。
 - ZCode 3.3.4 只支持 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PermissionRequest`、`PostToolUse`、`PostToolUseFailure`、`Stop`。不要复制 Claude 的 `PreCompact`、`PostCompact`、`SessionEnd`、`SubagentStop` 或 `Notification`。
 - Hook stdout 为空表示放行；只要非空就必须满足严格 JSON schema。诊断只写 stderr，异常 fail-open；优先使用 `process` + `node`，不要引入 shell/Python launcher 的跨平台分支。
-- 3.3.4 不执行项目级或 plugin custom agents，也不发现 `.zcode/rules`。不要生成 `.zcode/agents/` / `.zcode/rules/` 或默认写入用户 home；涉及专业 Agent 的 Skill 必须明确报告 solo/direct fallback。
+- 当前 ZCode 支持插件子代理，`.zcode-plugin/plugin.json` 的 `agents` 指向 `references/zcode/agents/`；用 `python3 scripts/generate-zcode-agents.py` 从 Claude 真源生成并提交，检查脚本验证生成一致性与权限回归。模型继承当前会话，保留工具白名单与禁止工具，并显式设置 `injectAgentsMd: false`（ZCode 3.7.1+ 默认向子代理注入工作区 `AGENTS.md`，显式关闭以免把主会话路由总控注入子代理）；不照搬 Claude inline hooks，拆文角色的路径范围仍是提示约束，不宣称强隔离。ZCode 3.7+ 出于安全限制会整块忽略项目级 `.zcode/config.json` 中的 `hooks`（`config_project_hooks_ignored`），运行时写前守卫与写后检查依赖启用 `oh-story` 插件或用户级 `~/.zcode/cli/config.json`。官方依据：[Plugin](https://zcode.z.ai/en/docs/plugin)、[Subagents](https://zcode.z.ai/en/docs/subagents)、[Hooks](https://zcode.z.ai/en/docs/hooks)。
+- 不生成 `.zcode/agents/` / `.zcode/rules/` 或写入用户 home。Skills-only 安装不注册插件角色；提示启用/更新插件，而不是固定 solo 或反复部署项目。
 
 ### ZCode 检查步骤
 
 ```bash
+python3 scripts/generate-zcode-agents.py --check
 bash scripts/check-zcode-adapter.sh
-bash scripts/test-zcode-hooks.sh
-bash scripts/test-prose-net-parity.sh
+node --test scripts/test-zcode-hooks.mjs
+node --test scripts/test-story-hook-core.mjs
 ```
 
-更新正文轻量确定性网时，必须同步 Claude、OpenCode、Codex、Antigravity、ZCode 五端，并让 shared-assets / parity / Antigravity hook 测试通过。
+更新正文轻量确定性网时，只需修改 canonical `story_hook_core.js` 并运行 `python3 scripts/sync-shared-assets.py sync` 同步到 Claude、OpenCode、Codex、Antigravity、ZCode 五端，并确保 `python3 scripts/lint-repo.py --only shared` 与各端 hook 测试通过。
 
 ## Reasonix 适配维护
 
-Reasonix（DeepSeek-Reasonix CLI）当前支持 skills + 原生 plugin manifest + skills-only 的项目级 `story-setup` 部署；hooks 与 custom agents 留待后续阶段（涉及专业 Agent 的 Skill 走 solo/direct fallback）：
+Reasonix（DeepSeek-Reasonix CLI）当前支持 skills + 原生 plugin manifest（Manifest v2）+ skills-only 的项目级 `story-setup` 部署；hooks 与 custom agents 留待后续阶段（涉及专业 Agent 的 Skill 走 solo/direct fallback）：
 
-- 根 `reasonix-plugin.json` 是 plugin manifest；`version` 必须与 `skills/story/VERSION` 同步（`check-reasonix-adapter.sh` 守卫）。
-- Reasonix 原生扫描项目 skill root（`.agents/skills` 等，指向 `skills/` 的 symlink，与 Codex 共用）发现 13 个 skill。
-- `story-setup` 的 `target_cli=reasonix` 走 skills-only 部署：复制 13 个 skill 到项目 `skills/`、写入 `references/reasonix/AGENTS.md.tmpl`，不部署 hooks/agents（与 OpenClaw / generic 同构，由 `check-story-setup-deployment.sh` 守卫）。改动 Reasonix 部署路径或模板时同步该守卫。
-- 真实 CLI 校验 `reasonix doctor capabilities` 不在 CI 内，发版前可手动跑。
+- 根 `reasonix-plugin.json` 是 Manifest v2 plugin manifest（必须声明 `"apiVersion": "reasonix.io/plugin/v2"`）；`version` 必须与 `skills/story/VERSION` 同步（`check-plugin-packaging.py` 与 `check-reasonix-adapter.sh` 共同守卫）。
+- Reasonix 原生扫描项目 skill root（`.agents/skills` 等，指向 `skills/` 的 symlink，与 Codex 共用）发现 14 个 skill。
+- `story-setup` 的 `target_cli=reasonix` 走 skills-only 部署：复制 14 个 skill 到项目 `skills/`、写入 `references/reasonix/AGENTS.md.tmpl`，不部署 hooks/agents（与 OpenClaw / generic 同构，由 `check-story-setup-deployment.sh` 守卫）。改动 Reasonix 部署路径或模板时同步该守卫。
+- `cli-compat.yml` 安装 `reasonix@latest` 并运行 `REASONIX_REAL_CHECK=1 bash scripts/check-reasonix-adapter.sh`，在隔离 `REASONIX_HOME` 中验证 `reasonix plugin install`、`reasonix plugin doctor oh-story` 与 `reasonix doctor capabilities --json`。
 
 ### Reasonix 检查步骤
 
 ```bash
 bash scripts/check-reasonix-adapter.sh
+REASONIX_REAL_CHECK=1 bash scripts/check-reasonix-adapter.sh  # 本机安装 reasonix 时可选
 ```
 
 ## Codex 适配维护
@@ -404,17 +376,16 @@ bash scripts/check-reasonix-adapter.sh
 本项目同时支持 Codex CLI（repo skills 发现 + `$story-setup` 项目部署）：
 
 - repo-local skills：`.agents/skills` 是指向 `skills/` 的相对 symlink（`../skills`，agentskills.io 标准路径），Codex 扫描它发现 skill，别复制第二份。必须是有效相对 symlink（`check-codex-adapter.sh` 守卫 target=`../skills`；无效/绝对会让发现失效，见 openai/codex#11314）；Windows 需 git `core.symlinks=true`。OpenClaw 原生扫 workspace `skills/`，不依赖它。
-- project deployment hooks：`skills/story-setup/references/codex/hooks/hooks.json` 面向 `$story-setup` 部署到写作项目。POSIX `command` 与 Windows `commandWindows` 都从当前目录向上寻找 `.codex/hooks/run-story-hook.*`，不依赖 Git 仓库；找到后由共享 launcher 统一完成事件白名单、解释器探测、`CODEX_PROJECT_DIR` 注入与 Python hook 调度。
-- Windows hooks：Codex 在 Windows 下用 `%COMSPEC% /C`（cmd.exe）启动 `commandWindows`。当前注册命令用 PowerShell 做逐级向上定位，再调用 `run-story-hook.cmd`；因此嵌套工作目录与 POSIX 行为一致，而不是只支持项目根目录。改事件清单或 launcher 后必须重跑生成器和适配检查，禁止在六个注册项里手工复制探测逻辑。
+- project deployment hooks：`skills/story-setup/references/codex/hooks/hooks.json` 面向 `$story-setup` 部署到写作项目。POSIX `command` 与 Windows `commandWindows` 都从当前目录向上寻找 `.codex/hooks/run-story-hook.*`，不依赖 Git 仓库；找到后由共享 launcher 统一完成事件白名单、Node.js 18+ 探测、`CODEX_PROJECT_DIR` 注入与 `story_codex_hook.js`（复用共享 `story_hook_core.js`）调度。
+- Windows hooks：Codex 在 Windows 下用 `%COMSPEC% /C`（cmd.exe）启动 `commandWindows`。当前注册命令用 PowerShell 做逐级向上定位，再调用 `run-story-hook.cmd`；因此嵌套工作目录与 POSIX 行为一致，而不是只支持项目根目录。改事件清单或 launcher 后必须重跑适配检查，禁止在六个注册项里手工复制探测逻辑。
 - custom agents：`skills/story-setup/references/codex/agents/*.toml` 由 `scripts/generate-codex-agents.py` 从 `references/templates/agents/*.md` 生成。修改 Claude agent 模板后必须重新生成并提交。
 
 ### Codex 同步步骤
 
 ```bash
 python3 scripts/generate-codex-agents.py
-python3 scripts/generate-codex-hooks.py
 bash scripts/check-codex-adapter.sh
-bash scripts/test-codex-hooks.sh
+node --test scripts/test-codex-hooks.mjs
 ```
 
 ### Codex 关键兼容性问题

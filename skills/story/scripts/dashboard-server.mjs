@@ -117,6 +117,17 @@ function shouldIgnoreDirectory(name) {
   return IGNORED_DIRECTORIES.has(name) || (name.startsWith(".") && name !== ".story");
 }
 
+function hasIgnoredDirectorySegment(realRoot, targetDirectory) {
+  const relation = relative(realRoot, targetDirectory);
+  if (!relation || relation === ".") {
+    return false;
+  }
+  return relation
+    .split(sep)
+    .filter((segment) => segment && segment !== ".")
+    .some((segment) => shouldIgnoreDirectory(segment));
+}
+
 function compareTreeEntries(left, right) {
   if (left.type !== right.type) {
     return left.type === "directory" ? -1 : 1;
@@ -151,6 +162,9 @@ export async function resolveWorkspacePath(root, requestedPath, options = {}) {
   if (!isPathInside(candidate, realRoot)) {
     throw new DashboardError(403, "path_outside_workspace", "路径超出工作区");
   }
+  if (hasIgnoredDirectorySegment(realRoot, dirname(candidate))) {
+    throw new DashboardError(403, "directory_hidden", "该目录不会显示在 Dashboard 中");
+  }
 
   const info = await lstat(candidate).catch((error) => {
     if (error?.code === "ENOENT") {
@@ -169,11 +183,14 @@ export async function resolveWorkspacePath(root, requestedPath, options = {}) {
   if (!isPathInside(resolvedFile, realRoot)) {
     throw new DashboardError(403, "path_outside_workspace", "符号链接指向工作区外部");
   }
+  if (hasIgnoredDirectorySegment(realRoot, dirname(resolvedFile))) {
+    throw new DashboardError(403, "directory_hidden", "该目录不会显示在 Dashboard 中");
+  }
   if (editableOnly && !isEditableFile(candidate)) {
     throw new DashboardError(415, "unsupported_file_type", "该文件类型不支持在线编辑");
   }
 
-  return { absolutePath: candidate, realRoot, info };
+  return { absolutePath: candidate, resolvedFile, realRoot, info };
 }
 
 function directoryNode(absolutePath, relativePath) {
@@ -206,10 +223,7 @@ export async function resolveWorkspaceDirectory(root, requestedPath) {
   if (!isPathInside(candidate, realRoot)) {
     throw new DashboardError(403, "path_outside_workspace", "路径超出工作区");
   }
-  if (
-    requestedPath !== "." &&
-    requestedPath.split(/[\\/]+/).some((segment) => shouldIgnoreDirectory(segment))
-  ) {
+  if (hasIgnoredDirectorySegment(realRoot, candidate)) {
     throw new DashboardError(403, "directory_hidden", "该目录不会显示在 Dashboard 中");
   }
 
@@ -229,6 +243,9 @@ export async function resolveWorkspaceDirectory(root, requestedPath) {
   const resolvedDirectory = await realpath(candidate);
   if (!isPathInside(resolvedDirectory, realRoot)) {
     throw new DashboardError(403, "path_outside_workspace", "符号链接指向工作区外部");
+  }
+  if (hasIgnoredDirectorySegment(realRoot, resolvedDirectory)) {
+    throw new DashboardError(403, "directory_hidden", "该目录不会显示在 Dashboard 中");
   }
   return { absolutePath: candidate, realRoot };
 }
@@ -371,8 +388,9 @@ async function findProjectRoots(
     childDirectoryNames.has(marker),
   );
   const isShortProject =
-    childFileNames.has(SHORT_PROJECT_BODY_FILE) &&
-    [...SHORT_PROJECT_COMPANION_FILES].some((marker) => childFileNames.has(marker));
+    (childFileNames.has(SHORT_PROJECT_BODY_FILE) &&
+      [...SHORT_PROJECT_COMPANION_FILES].some((marker) => childFileNames.has(marker))) ||
+    [...SHORT_PROJECT_COMPANION_FILES].every((marker) => childFileNames.has(marker));
   if (isLongProject || isShortProject) {
     projects.push({
       absolutePath: currentPath,
@@ -644,6 +662,9 @@ async function saveWorkspaceFile(root, payload) {
   if (!payload || typeof payload !== "object") {
     throw new DashboardError(400, "invalid_payload", "缺少保存参数");
   }
+  const initial = await resolveWorkspacePath(root, payload.path, {
+    editableOnly: true,
+  });
   if (typeof payload.content !== "string") {
     throw new DashboardError(400, "invalid_content", "文件内容必须是文本");
   }
@@ -654,10 +675,7 @@ async function saveWorkspaceFile(root, payload) {
     throw new DashboardError(400, "missing_file_version", "保存请求缺少文件版本，请重新载入后再试");
   }
 
-  const initial = await resolveWorkspacePath(root, payload.path, {
-    editableOnly: true,
-  });
-  return withSerializedFileMutation(initial.absolutePath, async () => {
+  return withSerializedFileMutation(initial.resolvedFile, async () => {
     let current;
     try {
       current = await resolveWorkspacePath(root, payload.path, { editableOnly: true });
@@ -692,14 +710,14 @@ async function deleteWorkspaceFile(root, payload) {
   if (!payload || typeof payload !== "object") {
     throw new DashboardError(400, "invalid_payload", "缺少删除参数");
   }
+  const initial = await resolveWorkspacePath(root, payload.path, {
+    editableOnly: true,
+  });
   if (!/^[a-f0-9]{64}$/.test(payload.expectedVersion || "")) {
     throw new DashboardError(400, "missing_file_version", "删除请求缺少文件版本，请重新载入后再试");
   }
 
-  const initial = await resolveWorkspacePath(root, payload.path, {
-    editableOnly: true,
-  });
-  return withSerializedFileMutation(initial.absolutePath, async () => {
+  return withSerializedFileMutation(initial.resolvedFile, async () => {
     let current;
     try {
       current = await resolveWorkspacePath(root, payload.path, { editableOnly: true });
@@ -841,23 +859,38 @@ export function createDashboardServer({ root, allowNetwork = false }) {
   });
 }
 
-function parseCliArguments(argv) {
+export function parseCliArguments(argv) {
+  const envPort = process.env.STORY_DASHBOARD_PORT;
   const options = {
     root: process.cwd(),
     host: process.env.STORY_DASHBOARD_HOST || "127.0.0.1",
-    port: Number(process.env.STORY_DASHBOARD_PORT || 43110),
+    port: envPort !== undefined && envPort !== "" ? Number(envPort) : 43110,
     open: false,
     allowNetwork: false,
   };
+  let rawPort = envPort !== undefined && envPort !== "" ? String(envPort) : "43110";
 
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === "--root") {
-      options.root = argv[++index];
+      const next = argv[++index];
+      if (!next || next.startsWith("-")) {
+        throw new DashboardError(400, "missing_root", "--root 需要目录参数");
+      }
+      options.root = next;
     } else if (value === "--host") {
-      options.host = argv[++index];
+      const next = argv[++index];
+      if (!next || next.startsWith("-")) {
+        throw new DashboardError(400, "missing_host", "--host 需要地址参数");
+      }
+      options.host = next;
     } else if (value === "--port") {
-      options.port = Number(argv[++index]);
+      const next = argv[++index];
+      if (next === undefined || next.startsWith("-")) {
+        throw new DashboardError(400, "invalid_port", "--port 需要 0–65535 的整数");
+      }
+      rawPort = next;
+      options.port = Number(next);
     } else if (value === "--open") {
       options.open = true;
     } else if (value === "--allow-network") {
@@ -872,7 +905,7 @@ function parseCliArguments(argv) {
   if (!options.root) {
     throw new DashboardError(400, "missing_root", "--root 需要目录参数");
   }
-  if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
+  if (!/^\d+$/.test(rawPort) || !Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
     throw new DashboardError(400, "invalid_port", "端口必须是 0–65535 的整数");
   }
   if (!LOOPBACK_HOSTS.has(options.host) && !options.allowNetwork) {
@@ -886,7 +919,10 @@ function parseCliArguments(argv) {
 }
 
 async function listen(server, host, preferredPort) {
-  const attempts = preferredPort === 0 ? [0] : Array.from({ length: 11 }, (_, index) => preferredPort + index);
+  const attempts =
+    preferredPort === 0
+      ? [0]
+      : Array.from({ length: 11 }, (_, index) => preferredPort + index).filter((port) => port <= 65535);
   for (const port of attempts) {
     try {
       await new Promise((accept, reject) => {

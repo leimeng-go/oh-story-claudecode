@@ -1,28 +1,123 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import importlib.util
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STORYCTL_PATH = ROOT / "skills/story-long-write/scripts/storyctl.py"
-SPEC = importlib.util.spec_from_file_location("storyctl", STORYCTL_PATH)
-assert SPEC and SPEC.loader
-storyctl = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(storyctl)
+STORYCTL_PATH = ROOT / "skills/story-long-write/scripts/storyctl.js"
+WORDCOUNT_PATH = ROOT / "skills/story-long-write/scripts/wordcount_core.js"
+TRACKING_PATH = ROOT / "skills/story-long-write/scripts/tracking_commit.js"
+NODE = shutil.which("node") or "node"
+
+
+class WordcountError(ValueError):
+    pass
+
+
+def _node_call(module_path: Path, fn_name: str, args: list[object]) -> object:
+    code = (
+        'const fs = require("fs");'
+        'const mod = require(process.argv[1]);'
+        'const args = JSON.parse(fs.readFileSync(0, "utf8"));'
+        'try {'
+        '  const out = mod[process.argv[2]](...args);'
+        '  process.stdout.write(JSON.stringify({ ok: true, value: out }));'
+        '} catch (err) {'
+        '  process.stdout.write(JSON.stringify({ ok: false, name: err.name, message: err.message }));'
+        '}'
+    )
+    completed = subprocess.run(
+        [NODE, "-e", code, str(module_path), fn_name],
+        input=json.dumps(args, ensure_ascii=False),
+        cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=True,
+    )
+    res = json.loads(completed.stdout)
+    if not res["ok"]:
+        if res.get("name") == "WordcountError":
+            raise WordcountError(res["message"])
+        raise RuntimeError(f"{res.get('name')}: {res.get('message')}")
+    return res["value"]
+
+
+class _StoryctlProxy:
+    WordcountError = WordcountError
+    CHECK_EXIT_CODES = {
+        "ready": 0,
+        "review_required": 0,
+        "needs_decision": 0,
+        "blocked": 1,
+        "invalid": 1,
+        "tool_unavailable": 3,
+    }
+
+    def count_visible_chars(self, text: str) -> int:
+        return int(_node_call(WORDCOUNT_PATH, "countVisibleChars", [text]))
+
+    def compute_wordcount_bands(self, target: object, author_range: object = None) -> dict[str, object]:
+        return _node_call(WORDCOUNT_PATH, "computeWordcountBands", [target, author_range])
+
+    def evaluate_wordcount(self, body: str, target: object, *, chapter: object = None, author_range: object = None) -> dict[str, object]:
+        return _node_call(WORDCOUNT_PATH, "evaluateWordcount", [body, target, {"chapter": chapter, "authorRange": author_range}])
+
+    def checkpoint_wordcount(self, body: str, target: object, *, chapter: object = None, author_range: object = None) -> dict[str, object]:
+        return _node_call(WORDCOUNT_PATH, "checkpointWordcount", [body, target, {"chapter": chapter, "authorRange": author_range}])
+
+    def target_from_outline(self, text: str) -> int:
+        return int(_node_call(WORDCOUNT_PATH, "targetFromOutline", [text]))
+
+    def range_from_outline(self, text: str) -> object:
+        return _node_call(WORDCOUNT_PATH, "rangeFromOutline", [text])
+
+    def check_blocking_quality(self, outline: Path, body: Path) -> dict[str, object]:
+        return _node_call(STORYCTL_PATH, "checkBlockingQuality", [str(outline), str(body)])
+
+    def deslop_skipped(self, body: Path) -> bool:
+        return bool(_node_call(STORYCTL_PATH, "deslopSkipped", [str(body)]))
+
+    def _check_status(self, length: dict[str, object], quality: dict[str, object]) -> str:
+        return str(_node_call(STORYCTL_PATH, "checkStatus", [length, quality]))
+
+    def fragmentation(self, text: str) -> dict[str, object]:
+        return _node_call(STORYCTL_PATH, "fragmentation", [text])
+
+    def prose_balance(self, text: str) -> dict[str, object]:
+        return _node_call(STORYCTL_PATH, "proseBalance", [text])
+
+    def plain_report(self, result: dict[str, object]) -> list[str]:
+        return _node_call(STORYCTL_PATH, "plainReport", [result])
+
+    def chapter_check_with_pass_quality(self, project: Path, chapter: int) -> dict[str, object]:
+        code = (
+            'const mod = require(process.argv[1]);'
+            'mod._hooks.checkBlockingQuality = () => ({ status: "pass", blocking_findings: [], advisories: [], semantic_advisories: 0, tool_errors: [] });'
+            'process.stdout.write(JSON.stringify(mod.chapterCheck(process.argv[2], Number(process.argv[3]))));'
+        )
+        completed = subprocess.run(
+            [NODE, "-e", code, str(STORYCTL_PATH), str(project), str(chapter)],
+            cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=True,
+        )
+        return json.loads(completed.stdout)
+
+    def _tracking_module(self):
+        return self
+
+    def initialize(self, project: Path, document: dict[str, object]) -> dict[str, object]:
+        return _node_call(TRACKING_PATH, "initialize", [str(project), document])
+
+
+storyctl = _StoryctlProxy()
 
 
 def run_cli(*arguments: str) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
     completed = subprocess.run(
-        [sys.executable, str(STORYCTL_PATH), *arguments],
+        [NODE, str(STORYCTL_PATH), *arguments],
         cwd=ROOT,
         text=True,
         encoding="utf-8",
@@ -168,7 +263,7 @@ GRAMMAR_CASES: list[tuple[str, int | None, dict[str, int] | None]] = [
     ("- 字数目标：2300 字\n- 字数范围：按作者要求\n", 2300, None),
     ("- 字数目标：2300 字\n- 字数范围：2000-2600\n- 字数范围：看情况\n", 2300, {"min": 2000, "max": 2600}),
 ]
-# 「字数口径」行：两边用同一套行语法（列表/加粗/引用前缀、行尾括注可有），值只能是 visible_chars_v1。
+# 「字数口径」行可不写；写了两边用同一套行语法（列表/加粗/引用前缀、行尾括注可有），值只能是 visible_chars_v1。
 METRIC_CASES: list[tuple[str, bool]] = [
     ("- 字数口径：visible_chars_v1\n", True),
     ("字数口径：visible_chars_v1\n", True),
@@ -180,8 +275,10 @@ METRIC_CASES: list[tuple[str, bool]] = [
     ("- 字数口径：visible_chars_v1 按可见字符\n", False),
     ("- 字数口径：VISIBLE_CHARS_V1\n", False),
     ("- 字数口径：visible_chars_v1\n- 字数口径：visible_chars_v2\n", False),
-    ("- 说明：字数口径：visible_chars_v1\n", False),
-    ("- 核心事件：没写口径\n", False),
+    # 0.10 起口径可不写：没有这一行（或只在别的字段里提到）按默认口径。
+    ("- 说明：字数口径：visible_chars_v1\n", True),
+    ("- 核心事件：没写口径\n", True),
+    ("", True),
 ]
 
 
@@ -340,14 +437,18 @@ class StoryctlCliTests(unittest.TestCase):
             outline = root / "细纲_第001章.md"
             outline.write_text("- 字数目标：1000 字\n", encoding="utf-8")
             body = root / "第001章_测试.md"
-            prose = "他站在门口。声音不大，却让屋里的人都停了手。\n"
+            prose = "他站在门口。声音不大，却让屋里的人都停了手。她声音不高，却把账念得清清楚楚。\n"
             body.write_text("## 第1章 测试\n" + prose, encoding="utf-8")
             plain = storyctl.check_blocking_quality(outline, body)
-            self.assertEqual(plain["status"], "fail", plain)
-            # 作者说本章不去味：标题行下的豁免标记让 AI 句式降为提示，章节可以提交。
+            self.assertEqual(plain["status"], "review_required", plain)
+            self.assertEqual(plain["blocking_findings"], [], plain)
+            self.assertEqual(len(plain["review_required_items"]), 2, plain)
+            self.assertEqual(storyctl._check_status({"status": "internal_pass"}, plain), "review_required")
+            # 作者说本章不去味：标题行下的豁免标记让 AI 句式降为提示，章节无需 --ack 即可提交。
             body.write_text("## 第1章 测试\n<!-- 去味:跳过 -->\n" + prose, encoding="utf-8")
             skipped = storyctl.check_blocking_quality(outline, body)
             self.assertEqual(skipped["status"], "pass", skipped)
+            self.assertEqual(skipped["review_required_items"], [], skipped)
             self.assertTrue(any(item.get("exempted") for item in skipped["advisories"]), skipped)
             # 标记语法与 hooks（JS core / codex py / bash guard）同一套：注释内 ASCII 空格/Tab 可有可无，
             # 冒号全角半角都认；裸写（不在注释里）或用全角空格隔开的都不算豁免。
@@ -358,19 +459,39 @@ class StoryctlCliTests(unittest.TestCase):
             ):
                 body.write_text("## 第1章 测试\n" + marker + "\n" + prose, encoding="utf-8")
                 self.assertEqual(storyctl.deslop_skipped(body), exempt, marker)
-            # 豁免只管 AI 句式：退化类（拒绝语/元信息泄漏）带着标记照样拦。
+            # 豁免只管 AI 句式：退化类（拒绝语/元信息泄漏）带着标记照样硬拦。
             leak = "作为AI，我无法继续创作这部分内容。\n"
             body.write_text("## 第1章 测试\n<!-- 去味:跳过 -->\n" + prose + leak, encoding="utf-8")
             degenerate = storyctl.check_blocking_quality(outline, body)
             self.assertEqual(degenerate["status"], "fail", degenerate)
             self.assertEqual({row["source"] for row in degenerate["blocking_findings"]}, {"degeneration"}, degenerate)
+            # 未闭合 HTML 注释仍属确定性硬阻断。
+            body.write_text("## 第1章 测试\n<!-- 忘了闭合\n他推门进去。\n", encoding="utf-8")
+            unclosed = storyctl.check_blocking_quality(outline, body)
+            self.assertEqual(unclosed["status"], "fail", unclosed)
+            self.assertEqual(unclosed["blocking_findings"][0]["type"], "PUNCTUATION_NOT_NORMALIZED", unclosed)
+            # 畸形破折号（单 — / 三 ——— / 破折号与省略号粘连）属确定性标点错误，必须触发硬阻断。
+            body.write_text("## 第1章 测试\n他回头—门已经关了。\n门开了———灯灭了。\n", encoding="utf-8")
+            malformed_dash = storyctl.check_blocking_quality(outline, body)
+            self.assertEqual(malformed_dash["status"], "fail", malformed_dash)
+            self.assertEqual(malformed_dash["blocking_findings"][0]["type"], "PUNCTUATION_NOT_NORMALIZED", malformed_dash)
+            # 单处标准旁白破折号正常放行；高密度旁白破折号（长篇 ≥10 处且 ≥2.5/千字）不走标点硬拦，而归入 review_required 走 Review-and-Ack。
+            body.write_text("## 第1章 测试\n他回头——门已经关了。\n", encoding="utf-8")
+            single_em_dash = storyctl.check_blocking_quality(outline, body)
+            self.assertEqual(single_em_dash["status"], "pass", single_em_dash)
+            self.assertEqual(single_em_dash["blocking_findings"], [], single_em_dash)
+            body.write_text("## 第1章 测试\n" + "他回头——门已经关了。" * 10 + "\n", encoding="utf-8")
+            em_dash_only = storyctl.check_blocking_quality(outline, body)
+            self.assertEqual(em_dash_only["status"], "review_required", em_dash_only)
+            self.assertEqual(em_dash_only["blocking_findings"], [], em_dash_only)
+            self.assertEqual([r["rule_id"] for r in em_dash_only["review_required_items"]], ["em-dash"])
             # 标记只在首 6 行内生效（与 hooks 同窗口）：落在第 7 行的不豁免。
             filler = "".join(f"第{index}句。\n" for index in range(1, 6))
             body.write_text("## 第1章 测试\n" + filler + "<!-- 去味:跳过 -->\n" + prose, encoding="utf-8")
             late = storyctl.check_blocking_quality(outline, body)
             self.assertFalse(storyctl.deslop_skipped(body))
-            self.assertEqual(late["status"], "fail", late)
-            self.assertTrue(any(row["source"] == "ai-pattern" for row in late["blocking_findings"]), late)
+            self.assertEqual(late["status"], "review_required", late)
+            self.assertTrue(any(row["source"] == "ai-pattern" for row in late["review_required_items"]), late)
 
     def test_wordcount_measure_returns_actual_without_a_target(self) -> None:
         with tempfile.TemporaryDirectory(prefix="storyctl-measure-") as directory:
@@ -482,20 +603,29 @@ class ToolFailureTests(unittest.TestCase):
     """检测器崩溃或输出坏掉时不能把章节当成通过：一律按工具不可用（exit 3）处理。"""
 
     def _quality_with(self, script: str, returncode: int, stdout: str) -> dict[str, object]:
-        real_run = subprocess.run
-
-        def fake_run(command, *args, **kwargs):
-            if len(command) > 1 and Path(command[1]).name == script:
-                return subprocess.CompletedProcess(command, returncode, stdout, "boom")
-            return real_run(command, *args, **kwargs)
-
         with tempfile.TemporaryDirectory(prefix="storyctl-tool-") as directory:
             outline = Path(directory) / "细纲_第001章.md"
             outline.write_text("- 字数目标：1000 字\n", encoding="utf-8")
             body = Path(directory) / "第001章_测试.md"
             body.write_text("## 第1章 测试\n他推门进去，屋里没人。\n", encoding="utf-8")
-            with unittest.mock.patch.object(storyctl.subprocess, "run", fake_run):
-                return storyctl.check_blocking_quality(outline, body)
+            code = (
+                'const path = require("path");'
+                'const mod = require(process.argv[1]);'
+                'const orig = mod._hooks.runNodeScript;'
+                'const targetScript = process.argv[2];'
+                'const rc = Number(process.argv[3]);'
+                'const out = process.argv[4];'
+                'mod._hooks.runNodeScript = (scriptPath, args) => {'
+                '  if (path.basename(scriptPath) === targetScript) return { status: rc, stdout: out, stderr: "boom" };'
+                '  return orig(scriptPath, args);'
+                '};'
+                'process.stdout.write(JSON.stringify(mod.checkBlockingQuality(process.argv[5], process.argv[6])));'
+            )
+            completed = subprocess.run(
+                [NODE, "-e", code, str(STORYCTL_PATH), script, str(returncode), stdout, str(outline), str(body)],
+                cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=True,
+            )
+            return json.loads(completed.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "node absent")
     def test_unparseable_detector_output_is_tool_unavailable(self) -> None:
@@ -515,6 +645,29 @@ class ToolFailureTests(unittest.TestCase):
         unnormalized = self._quality_with("normalize-punctuation.js", 1, "x.md:1:1: ascii-comma: 半角逗号")
         self.assertEqual(unnormalized["status"], "fail", unnormalized)
         self.assertEqual(unnormalized["blocking_findings"][0]["type"], "PUNCTUATION_NOT_NORMALIZED")
+
+    @unittest.skipUnless(shutil.which("node"), "node absent")
+    def test_outline_copy_crash_is_tool_unavailable_not_advisory(self) -> None:
+        crashed = self._quality_with("check-outline-copy.js", 2, "")
+        self.assertEqual(crashed["status"], "unavailable", crashed)
+        self.assertEqual(crashed["advisories"], [], crashed)
+        self.assertEqual(crashed["tool_errors"][0]["type"], "TOOL_ERROR", crashed)
+        self.assertEqual(crashed["tool_errors"][0]["tool"], "check-outline-copy.js", crashed)
+        self.assertEqual(storyctl._check_status({"status": "internal_pass"}, crashed), "tool_unavailable")
+        overlap = self._quality_with("check-outline-copy.js", 1, "发现 1 处与细纲重合")
+        self.assertEqual(overlap["status"], "pass", overlap)
+        self.assertEqual(overlap["tool_errors"], [], overlap)
+        self.assertEqual(overlap["advisories"][0]["type"], "OUTLINE_COPY_REVIEW", overlap)
+        # BUG-04: --plain 不能把 OUTLINE_COPY_REVIEW 误标成「像 AI 腔」。
+        plain_text = "\n".join(storyctl.plain_report({
+            "chapter": 1,
+            "status": "ready",
+            "length": {"actual": 2200, "status": "internal_pass", "user_band": {"min": 1870, "max": 2530}},
+            "quality": overlap,
+            "fragmentation": {},
+        }))
+        self.assertIn("与细纲重合待复核的 1 处", plain_text)
+        self.assertNotIn("像 AI 腔", plain_text)
 
 
 class OutlineRangeOverrideTests(unittest.TestCase):
@@ -584,6 +737,330 @@ class OutlineRangeOverrideTests(unittest.TestCase):
             )
             self.assertEqual(completed.returncode, 2)
             self.assertEqual(result["invalid_reason"], "INVALID_OUTLINE")
+
+class FragmentationTests(unittest.TestCase):
+    def test_short_paragraphs_count_dialogue_and_sentences_skip_quotes(self) -> None:
+        text = ("## 第1章 雨夜\n"
+                "“谁来过？”\n"
+                "他把伞靠在门边，雨水顺着伞骨往下滴，在地板上积了一小摊。他盯着那摊水看了很久。\n"
+                "没人回答。\n")
+        result = storyctl.fragmentation(text)
+        # # 开头的行不算段；对话段算段。
+        self.assertEqual(result["paragraphs"], 3)
+        self.assertEqual(result["short_paragraphs"], 2)
+        self.assertAlmostEqual(result["short_paragraph_ratio"], 0.667)
+        # 去掉“…”里的话，按 。！？!? 切句，每句去空白后数字数（标点也算）：26、10、4，中位数 10。
+        self.assertEqual(result["narrative_sentences"], 3)
+        self.assertEqual(result["narrative_sentence_median"], 10)
+        self.assertEqual(result["human_reference"]["short_paragraph_ratio"], 0.38)
+        self.assertEqual(result["human_reference"]["narrative_sentence_median"], 23)
+        self.assertEqual(result["human_reference"]["short_paragraph_range"], [0.16, 0.62])
+        self.assertEqual(result["human_reference"]["narrative_sentence_range"], [15, 35])
+        # 半角双引号与『…』台词同样剥离，无句末标点的换行按段断开不跨行粘连。
+        unpunctuated = storyctl.fragmentation('## 第1章\n"别动！"他推门进来\n屋里黑漆漆的\n『快走！』她转身跑了……没回头。\n')
+        self.assertEqual(unpunctuated["narrative_sentences"], 4)
+        # 完整 HTML 注释线性剥离不计入段落/句数；未闭合注释不截断后续正文。
+        closed_comment = storyctl.fragmentation(
+            "## 第1章\n<!-- 去味:跳过 -->\n他推门进来。\n<!-- 多行\n备注 -->\n屋里黑漆漆的。\n"
+        )
+        self.assertEqual(closed_comment["paragraphs"], 2)
+        self.assertEqual(closed_comment["narrative_sentences"], 2)
+        unclosed_comment = storyctl.fragmentation(
+            "## 第1章\n<!-- 去味:跳过 -->\n他推门进来。\n<!-- 未闭合备注\n屋里黑漆漆的。\n"
+        )
+        self.assertEqual(unclosed_comment["paragraphs"], 3)
+
+    def test_plain_report_speaks_plainly_and_never_blocks_on_fragmentation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="storyctl-plain-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            (project / "大纲/细纲_第001章.md").write_text(
+                "- 字数目标：1000 字\n- 字数口径：visible_chars_v1\n", encoding="utf-8")
+            (project / "正文/第001章_测试.md").write_text("# 第一章\n" + "短。\n" * 10, encoding="utf-8")
+            _init_tracking(project)
+            result = storyctl.chapter_check_with_pass_quality(project, 1)
+            lines = storyctl.plain_report(result)
+            text = "\n".join(lines)
+            self.assertIn("字数不在范围里，要请作者定", lines[0])
+            self.assertIn("少了约", text)
+            self.assertIn("短段占 100%（真人平均约 38%，多数章在 16%–62%）", text)
+            self.assertIn("只作参考，不拦", text)
+            for jargon in ("needs_decision", "blocking", "status", "advisory"):
+                self.assertNotIn(jargon, text)
+            completed = subprocess.run(
+                [NODE, str(STORYCTL_PATH), "chapter", "check", "--project", str(project), "--chapter", "9", "--plain"],
+                text=True, encoding="utf-8", capture_output=True, check=False)
+            self.assertEqual(completed.returncode, 2)
+            self.assertIn("第 9 章没有细纲", completed.stdout)
+
+    def test_prose_balance_counts_narrative_channels_and_never_blocks(self) -> None:
+        text = (
+            "## 第1章 算账\n"
+            "“我盯着你的指尖，因为我明白你的盘算！”\n"
+            "他伸手拿起桌上的旧账本，指腹摩挲着封皮。\n"
+            "这会儿当众翻脸犯不着，因为东院还没拿到货栈钥匙。\n"
+            "门外的雨越下越大。\n"
+        )
+        balance = storyctl.prose_balance(text)
+        self.assertEqual(balance["narrative_sentences"], 3)
+        self.assertEqual(balance["body_action_sentences"], 1)
+        self.assertAlmostEqual(balance["body_action_sentence_ratio"], 0.333)
+        self.assertEqual(balance["thought_causal_sentences"], 1)
+        self.assertAlmostEqual(balance["thought_causal_sentence_ratio"], 0.333)
+        self.assertEqual(balance["human_reference"]["body_action_sentence_ratio"], 0.12)
+        self.assertEqual(balance["human_reference"]["thought_causal_sentence_ratio"], 0.15)
+
+        with tempfile.TemporaryDirectory(prefix="storyctl-balance-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            (project / "大纲/细纲_第001章.md").write_text(
+                "- 字数目标：200 字\n- 字数口径：visible_chars_v1\n", encoding="utf-8")
+            skewed = "# 第一章\n" + "\n".join(
+                f"他伸手按住桌角第{i}次，目光落在茶盏边缘不说话。" for i in range(1, 10)
+            ) + "\n"
+            (project / "正文/第001章_测试.md").write_text(skewed, encoding="utf-8")
+            _init_tracking(project)
+            result = storyctl.chapter_check_with_pass_quality(project, 1)
+            self.assertEqual(result["status"], "ready")
+            self.assertEqual(result["prose_balance"]["body_action_sentence_ratio"], 1.0)
+            self.assertEqual(result["prose_balance"]["thought_causal_sentence_ratio"], 0.0)
+            plain = "\n".join(storyctl.plain_report(result))
+            self.assertIn("动作和心里话（只作参考，不拦）", plain)
+            self.assertIn("动作偏密、心里账偏少", plain)
+            for jargon in ("needs_decision", "blocking", "status", "advisory", "prose_balance"):
+                self.assertNotIn(jargon, plain)
+
+    def test_vertical_screen_paragraph_metrics_and_help(self) -> None:
+        # 竖屏段落指标（paragraph_median_chars / paragraphs_over_100）：剔除 frontmatter、标题、分隔线与闭合 HTML 注释，
+        # 仅统计正文段落；信息性指标永不阻断。
+        long_para = "他盯着账本核对每一笔进项，从三月的米粮采买一路翻到秋后的漕运损耗，越算心里越亮堂，原来东院这三年压根没打算把货栈交出来，只等今夜合上账册把亏空全推到他头上，好顺理成章在宗祠里逼他交出掌柜印信和库房钥匙。"
+        self.assertGreater(len(long_para), 100)
+        text = (
+            "---\n"
+            "title: 第1章 测试\n"
+            "---\n"
+            "# 第1章 测试\n"
+            "<!-- 去味:跳过 -->\n"
+            "短句。\n"
+            "---\n"
+            "他推门走进屋里，顺手反锁了门栓。\n"
+            "***\n"
+            f"{long_para}\n"
+        )
+        frag = storyctl.fragmentation(text)
+        self.assertEqual(frag["paragraphs"], 3)
+        self.assertEqual(frag["paragraph_median_chars"], 16)
+        self.assertEqual(frag["paragraphs_over_100"], 1)
+
+        # 空正文返回 null 中位数和 0 超百字段。
+        empty_frag = storyctl.fragmentation("# 第1章 空\n<!-- 注释 -->\n---\n")
+        self.assertEqual(empty_frag["paragraphs"], 0)
+        self.assertIsNone(empty_frag["paragraph_median_chars"])
+        self.assertEqual(empty_frag["paragraphs_over_100"], 0)
+
+        with tempfile.TemporaryDirectory(prefix="storyctl-vscreen-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            (project / "大纲/细纲_第001章.md").write_text(
+                "- 字数目标：200 字\n- 字数口径：visible_chars_v1\n", encoding="utf-8"
+            )
+            (project / "正文/第001章_测试.md").write_text(text, encoding="utf-8")
+            _init_tracking(project)
+            result = storyctl.chapter_check_with_pass_quality(project, 1)
+            self.assertEqual(result["fragmentation"]["paragraph_median_chars"], 16)
+            self.assertEqual(result["fragmentation"]["paragraphs_over_100"], 1)
+            plain = "\n".join(storyctl.plain_report(result))
+            self.assertIn("段长中位数 16 字，超过 100 字的长段 1 段", plain)
+            for jargon in ("paragraph_median_chars", "paragraphs_over_100"):
+                self.assertNotIn(jargon, plain)
+
+        for flag in ("--help", "-h"):
+            completed = subprocess.run(
+                [NODE, str(STORYCTL_PATH), flag],
+                cwd=ROOT,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("storyctl.js", completed.stdout)
+            self.assertEqual(completed.stderr, "")
+
+    def test_range_outline_files_slice_target_and_pass_chapter_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="storyctl-range-outline-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            range_outline = (
+                "## 第 1-5 章细纲\n\n"
+                "### 第 1 章：初入京城\n"
+                "- 字数目标：2200 字\n"
+                "- 字数范围：2000-2500\n\n"
+                "### 第 2 章：夜探库房\n"
+                "- 字数目标：2400 字\n\n"
+                "### 第 003 章：对簿公堂\n"
+                "- 字数目标：2600 字\n"
+            )
+            (project / "大纲/细纲_第001-005章.md").write_text(range_outline, encoding="utf-8")
+            (project / "正文/第002章_夜探库房.md").write_text(
+                "# 第2章 夜探库房\n" + "他推门走进库房查验粮册。" * 200 + "\n", encoding="utf-8"
+            )
+            _init_tracking(project)
+
+            completed, result = run_cli("chapter", "check", "--project", str(project), "--chapter", "2")
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertEqual(result["length"]["target"], 2400)
+            self.assertEqual(result["length"]["band_source"], "default")
+
+            # wordcount checkpoint also resolves target and author range from range outline
+            segment = project / "前组.md"
+            segment.write_text("# 前组\n" + "字" * 900, encoding="utf-8")
+            cp_proc, cp_res = run_cli(
+                "wordcount", "checkpoint", "--file", str(segment), "--project", str(project), "--chapter", "1"
+            )
+            self.assertEqual(cp_proc.returncode, 0, cp_proc.stdout + cp_proc.stderr)
+            self.assertEqual(cp_res["target"], 2200)
+            self.assertEqual(cp_res["band_source"], "author")
+            self.assertEqual(cp_res["user_band"], {"min": 2000, "max": 2500})
+
+            # Missing chapter section inside range outline fails cleanly (never reads whole file!)
+            miss_proc, miss_res = run_cli(
+                "wordcount", "checkpoint", "--file", str(segment), "--project", str(project), "--chapter", "4"
+            )
+            self.assertEqual(miss_proc.returncode, 2)
+            self.assertEqual(miss_res["invalid_reason"], "INVALID_OUTLINE")
+
+            # Single-chapter outline file takes precedence over range outline covering the same chapter
+            (project / "大纲/细纲_第002章.md").write_text(
+                "### 第 2 章：夜探库房\n- 字数目标：2350 字\n", encoding="utf-8"
+            )
+            cp2_proc, cp2_res = run_cli(
+                "wordcount", "checkpoint", "--file", str(segment), "--project", str(project), "--chapter", "2"
+            )
+            self.assertEqual(cp2_proc.returncode, 0, cp2_proc.stdout + cp2_proc.stderr)
+            self.assertEqual(cp2_res["target"], 2350)
+
+    def test_campaign4_readonly_check_without_tracking_and_allow_gap_strict(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="storyctl-c4-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            (project / "大纲/细纲_第001章.md").write_text(
+                "### 第 1 章：试水\n- 字数目标：2000 字\n", encoding="utf-8"
+            )
+            (project / "正文/第001章_试水.md").write_text(
+                "# 第1章 试水\n\n" + "".join(
+                    f"第{i}批货单摆在桌角，他逐项对完数目，在回执联底下签了名。\n" for i in range(1, 75)
+                ),
+                encoding="utf-8",
+            )
+            # 1) 未初始化 _tracking-state.json 时，只读 chapter check 降级放行并给出明确提示
+            completed, result = run_cli("chapter", "check", "--project", str(project), "--chapter", "1")
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertTrue(result.get("tracking_state_missing"))
+            self.assertIsNone(result["state_revision"])
+
+            # 2) tracking_commit.js init --help 返回 0，非法 schema_version 报出期望版本
+            help_run = subprocess.run(
+                [NODE, str(TRACKING_PATH), "init", "--help"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(help_run.returncode, 0, help_run.stderr)
+            bad_init = project / "bad_init.json"
+            bad_init.write_text(json.dumps({"schema_version": 4, "book_title": "测试"}), encoding="utf-8")
+            bad_run = subprocess.run(
+                [NODE, str(TRACKING_PATH), "init", "--project", str(project), "--input", str(bad_init)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertNotEqual(bad_run.returncode, 0)
+            self.assertIn("schema_version=1", bad_run.stderr + bad_run.stdout)
+
+            # 3) --allow-gap 跳章提交持久化 skipped_chapters 后，check --strict 通过且不刷告警
+            _init_tracking(project)
+            draft5 = project / "tx5.json"
+            d_run = subprocess.run(
+                [NODE, str(TRACKING_PATH), "draft", "--project", str(project), "--chapter", "5", "--allow-gap", "--out", str(draft5)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(d_run.returncode, 0, d_run.stderr)
+            tx = json.loads(draft5.read_text(encoding="utf-8"))
+            tx["chapter_title"] = "跨卷跳章"
+            tx["delta"]["result"] = "跳至第5章推进主线。"
+            tx["context"]["position"]["story_time"] = "第5日"
+            tx["context"]["position"]["scene"] = "码头"
+            draft5.write_text(json.dumps(tx, ensure_ascii=False), encoding="utf-8")
+            c_run = subprocess.run(
+                [NODE, str(TRACKING_PATH), "commit", "--project", str(project), "--input", str(draft5), "--allow-gap"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(c_run.returncode, 0, c_run.stderr)
+            strict_run = subprocess.run(
+                [NODE, str(TRACKING_PATH), "check", "--project", str(project), "--strict"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(strict_run.returncode, 0, strict_run.stdout + strict_run.stderr)
+            state = json.loads((project / "追踪/_tracking-state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state.get("skipped_chapters"), [1, 2, 3, 4])
+
+    def test_ws4_prose_balance_telemetry_and_camera_report_advisory(self) -> None:
+        # 1) Balanced human-style prose: new telemetry fields present, no advisory warning
+        balanced_lines = [
+            "# 第1章 正常对账",
+            "“你先把旧单据拿出来，别在这儿绕弯子。”她直截了当开口。",
+            "其实她心里早就盘算好了，因为东院这笔账拖了半年，所以今天干脆当面摊牌，免得对方再装糊涂。",
+            "“急什么，账房还在核对呢。”管事笑了笑。",
+            "话虽这么说，可是他眼里的慌乱偏偏藏不住，毕竟库房里少的那批货根本填不上窟窿，好在她提前留了底单。",
+        ] * 6
+        bal = storyctl.prose_balance("\n".join(balanced_lines))
+        self.assertIsNotNone(bal["pure_narr_median"])
+        self.assertIsNotNone(bal["dlg_para_median"])
+        self.assertGreater(bal["narr_conn_per_1k"], 10.0)
+        self.assertGreater(bal["tc_ba_ratio"], 1.0)
+        self.assertIsNone(bal["advisory"])
+
+        # 2) Camera-report imbalanced long chapter: triggers non-blocking advisory + warnings + plain Chinese alert
+        camera_lines = ["# 第1章 摄像头报幕"]
+        for i in range(1, 20):
+            camera_lines.append(
+                f"第{i}回他伸手拿起桌角账册翻过两页，指尖按住页边停顿一瞬，抬头盯着门框没说话，转身迈步走到窗前。"
+            )
+            if i % 3 == 0:
+                camera_lines.append(f"“第{i}笔账明天再说。”对方答了一句。")
+        camera_text = "\n".join(camera_lines) + "\n"
+        skew_bal = storyctl.prose_balance(camera_text)
+        self.assertGreaterEqual(skew_bal["pure_narr_median"], 40)
+        self.assertIsNotNone(skew_bal["dlg_para_median"])
+        self.assertEqual(skew_bal["narr_conn_per_1k"], 0)
+        self.assertLess(skew_bal["tc_ba_ratio"], 0.25)
+        self.assertIsNotNone(skew_bal["advisory"])
+        self.assertEqual(skew_bal["advisory"]["level"], "advisory")
+        self.assertIn("叙述偏纯动作碎句，缺人物内心盘算与口语因果连接", skew_bal["advisory"]["message"])
+
+        with tempfile.TemporaryDirectory(prefix="storyctl-ws4-") as directory:
+            project = Path(directory)
+            (project / "大纲").mkdir()
+            (project / "正文").mkdir()
+            (project / "大纲/细纲_第001章.md").write_text(
+                "- 字数目标：1000 字\n- 字数口径：visible_chars_v1\n", encoding="utf-8"
+            )
+            (project / "正文/第001章_摄像头报幕.md").write_text(camera_text, encoding="utf-8")
+            _init_tracking(project)
+            result = storyctl.chapter_check_with_pass_quality(project, 1)
+            self.assertEqual(result["status"], "ready")
+            self.assertEqual(len(result.get("warnings", [])), 1)
+            self.assertEqual(result["warnings"][0]["level"], "advisory")
+            self.assertIn("叙述偏纯动作碎句，缺人物内心盘算与口语因果连接", result["warnings"][0]["message"])
+            plain = "\n".join(storyctl.plain_report(result))
+            self.assertIn("叙述偏纯动作碎句，缺人物内心盘算与口语因果连接", plain)
+            self.assertIn("纯叙述段中位", plain)
+            self.assertIn("对白段中位", plain)
+            for jargon in ("advisory", "prose_balance", "tc_ba_ratio", "camera-report-telegraph"):
+                self.assertNotIn(jargon, plain)
+
 
 if __name__ == "__main__":
     unittest.main()

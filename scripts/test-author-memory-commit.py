@@ -16,12 +16,13 @@ from typing import Any
 
 
 REPO = Path(__file__).resolve().parents[1]
-TOOL = REPO / "skills" / "story-long-write" / "scripts" / "author_memory_commit.py"
+TOOL = REPO / "skills" / "story-long-write" / "scripts" / "author_memory_commit.js"
+NODE = shutil.which("node") or "node"
 
 
 def run(*args: str, expect: int = 0) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        [sys.executable, str(TOOL), *args],
+        [NODE, str(TOOL), *args],
         cwd=REPO,
         text=True,
         encoding="utf-8",
@@ -131,15 +132,21 @@ def query(workspace: Path, *args: str, expect: int = 0) -> dict[str, Any]:
     return document
 
 
-def load_tool_module() -> Any:
-    """就地加载被测脚本。下面几项不变式要在函数级别穷举，走子进程太慢。"""
-    spec = importlib.util.spec_from_file_location("author_memory_commit", TOOL)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def run_node_check(js_code: str, payload: object = None) -> dict[str, Any]:
+    completed = subprocess.run(
+        [NODE, "-e", js_code, str(TOOL)],
+        input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
+        cwd=REPO, text=True, encoding="utf-8", capture_output=True, check=False,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(f"node check failed ({completed.returncode}):\nstdout={completed.stdout}\nstderr={completed.stderr}")
+    return json.loads(completed.stdout) if completed.stdout.strip() else {}
 
 
-def synthetic_state(generator: random.Random, module: Any, *, book: str | None, books: list[str], genres: list[str], workflows: list[str]) -> dict[str, Any]:
+KINDS = ("prose_style", "story_design", "workflow", "delivery", "interaction")
+
+
+def synthetic_state(generator: random.Random, *, book: str | None, books: list[str], genres: list[str], workflows: list[str]) -> dict[str, Any]:
     """合成一份 store：book=None 是项目级（含存量 book 条目），否则是该书的书级 store。"""
     values = {"book": books, "genre": genres, "workflow": workflows}
     prefix = "BP" if book is not None else "AP"
@@ -152,7 +159,7 @@ def synthetic_state(generator: random.Random, module: Any, *, book: str | None, 
             level, value = "book", book
         items[f"{prefix}{number:03d}"] = {
             "id": f"{prefix}{number:03d}",
-            "kind": generator.choice(module.KINDS),
+            "kind": generator.choice(KINDS),
             "scope": {"level": level, "value": value},
             "assertion": "文" * generator.randint(1, 40),
             "status": generator.choice(["active"] * 6 + ["pending", "superseded"]),
@@ -167,145 +174,128 @@ def synthetic_state(generator: random.Random, module: Any, *, book: str | None, 
 
 
 def assert_no_false_negatives() -> None:
-    """核心不变式：写入回执没给提醒 ⟹ 任何真实 query 都不会漏条。
-
-    这是整套「写入即预警」机制成立的前提。估算与真实查询是两段代码，任何一处
-    口径漂移（scope 切片不按 casefold 归并、切片轻重不算 JSON 分隔符、状态过滤
-    不一致、项目级存量 book 条目被误算或误返回）都会让作者拿到回执却丢条目——
-    正是本机制要消灭的失败模式。固定种子的随机库穷举比任何手工 fixture 都难绕过。
-    两级 store 下分别穷举「带书目录」与「不带书目录」两种真实查询。
-    """
-    module = load_tool_module()
+    """核心不变式：写入回执没给提醒 ⟹ 任何真实 query 都不会漏条。"""
     books = ["甲", "Lucky", "lucky", "LUCKY", "乙"]
     genres = ["悬疑", "Urban", "urban"]
     workflows = ["长篇", "short", "SHORT"]
     generator = random.Random(4290918)
-
-    def real_query_omitted(project_state, book_state, kinds, requested):
-        # oracle 就是 command_query 走的那条纯函数路径（merged_query），不是在测试里
-        # 再实现一遍查询——否则估算与「真实查询」同源，信封少算一个字段也测不出。
-        return module.merged_query(project_state, book_state, set(kinds), requested)[1]
-
-    warned_libraries = 0
+    cases = []
     for _ in range(300):
-        project_state = synthetic_state(generator, module, book=None, books=books, genres=genres, workflows=workflows)
+        project_state = synthetic_state(generator, book=None, books=books, genres=genres, workflows=workflows)
         visible_book = generator.choice(books + [None])
-        book_state = None if visible_book is None else synthetic_state(generator, module, book=visible_book, books=books, genres=genres, workflows=workflows)
-        warnings = module.query_budget_warnings(project_state, book_state)
-        warned_libraries += any("最坏查询" in warning for warning in warnings)
-        for task, kinds in module.QUERY_COMBOS.items():
-            if any(f"「{task}」" in warning for warning in warnings):
-                continue
-            for genre, workflow in itertools.product(genres + [None], workflows + [None]):
-                requested = {"genre": genre, "workflow": workflow}
-                for visible in ([book_state] if book_state is not None else []) + [None]:
-                    omitted = real_query_omitted(project_state, visible, set(kinds), requested)
-                    assert not omitted, (
-                        f"写入端没提醒「{task}」，但 query(book_root={'有' if visible else '无'}, genre={genre}, workflow={workflow}) "
-                        f"漏了 {omitted}——估算与真实查询不是同一把尺"
-                    )
-    assert warned_libraries > 20, "随机库里触发提醒的太少，这个属性测试没覆盖到超编区间"
+        book_state = None if visible_book is None else synthetic_state(generator, book=visible_book, books=books, genres=genres, workflows=workflows)
+        cases.append({"project_state": project_state, "book_state": book_state})
+    js = r"""
+const fs = require('fs');
+const assert = require('assert');
+const mod = require(process.argv[1]);
+const { cases, genres, workflows } = JSON.parse(fs.readFileSync(0, 'utf8'));
+let warnedLibraries = 0;
+for (const { project_state, book_state } of cases) {
+  const warnings = mod.queryBudgetWarnings(project_state, book_state);
+  if (warnings.some((w) => w.includes('最坏查询'))) warnedLibraries += 1;
+  for (const [task, kinds] of Object.entries(mod.QUERY_COMBOS)) {
+    if (warnings.some((w) => w.includes(`「${task}」`))) continue;
+    for (const genre of [...genres, null]) {
+      for (const workflow of [...workflows, null]) {
+        const requested = { genre, workflow };
+        const visList = book_state ? [book_state, null] : [null];
+        for (const visible of visList) {
+          const { omittedIds } = mod.mergedQuery(project_state, visible, new Set(kinds), requested);
+          assert.equal(omittedIds.length, 0,
+            `写入端没提醒「${task}」，但 query(book_root=${visible ? '有' : '无'}, genre=${genre}, workflow=${workflow}) 漏了 ${omittedIds}`);
+        }
+      }
+    }
+  }
+}
+assert(warnedLibraries > 20, `warnedLibraries=${warnedLibraries} <= 20`);
+process.stdout.write(JSON.stringify({ warnedLibraries }));
+"""
+    run_node_check(js, {"cases": cases, "genres": genres, "workflows": workflows})
 
 
 def assert_slice_weight_uses_rendered_lines() -> None:
-    """挑「最重切片」必须按执行者读到的行算，与装填同一把尺。
+    """挑「最重切片」必须按执行者读到的行算，与装填同一把尺。"""
+    js = r"""
+const assert = require('assert');
+const mod = require(process.argv[1]);
+const item = (number, value, assertion) => ({
+  id: `AP${String(number).padStart(3, '0')}`, kind: 'prose_style',
+  scope: { level: 'genre', value }, assertion, status: 'active',
+  importance: 'medium', updated_revision: 400, confirmation_count: 1,
+});
+const items = {};
+for (let i = 0; i < 12; i++) items[`AP${String(i + 1).padStart(3, '0')}`] = item(i + 1, '甲'.repeat(60), `甲短${i}`);
+for (let i = 0; i < 12; i++) items[`AP${String(i + 100).padStart(3, '0')}`] = item(i + 100, '乙', `乙偏好${i}：` + '文'.repeat(52));
+const heavyJson = Object.values(items).filter((e) => e.scope.value.startsWith('甲'));
+const heavyLines = Object.values(items).filter((e) => e.scope.value === '乙');
+const jsonWeight = (arr) => arr.reduce((a, e) => a + Buffer.byteLength(JSON.stringify(mod.compactItem(e)), 'utf8'), 0);
+assert(jsonWeight(heavyJson) > jsonWeight(heavyLines));
+assert(mod.sliceWeight(heavyJson) < mod.sliceWeight(heavyLines));
+assert.equal(mod.fitItems([...heavyJson].sort(mod.compareQueryItems), 700).omittedIds.length, 0);
+assert(mod.fitItems([...heavyLines].sort(mod.compareQueryItems), 700).omittedIds.length > 0);
+const warnings = mod.queryBudgetWarnings({ items, state_revision: 700, journal: [] }, null);
+assert(warnings.some((w) => w.includes('最坏查询')));
 
-    按 JSON 字节挑会挑错：scope 取值很长、断言很短的切片 JSON 更重，渲染成
-    「- 断言（编号）」后却更轻，于是估算判「装得下」而真实查询溢出——warnings
-    假阴性。下面的 fixture 两把尺子挑的切片不同，且只有乙会溢出。
-    """
-    module = load_tool_module()
-
-    def item(number: int, value: str, assertion: str) -> dict[str, Any]:
-        return {
-            "id": f"AP{number:03d}", "kind": "prose_style",
-            "scope": {"level": "genre", "value": value},
-            "assertion": assertion, "status": "active",
-            "importance": "medium", "updated_revision": 400, "confirmation_count": 1,
-        }
-
-    items = {}
-    for index in range(12):
-        items[f"AP{index + 1:03d}"] = item(index + 1, "甲" * 60, f"甲短{index}")
-    for index in range(12):
-        items[f"AP{index + 100:03d}"] = item(index + 100, "乙", f"乙偏好{index}：" + "文" * 52)
-    heavy_json = [entry for entry in items.values() if entry["scope"]["value"].startswith("甲")]
-    heavy_lines = [entry for entry in items.values() if entry["scope"]["value"] == "乙"]
-
-    def json_weight(entries: list[dict[str, Any]]) -> int:
-        return sum(len(json.dumps(module.compact_item(entry), ensure_ascii=False).encode("utf-8")) for entry in entries)
-
-    assert json_weight(heavy_json) > json_weight(heavy_lines), "fixture 前提：甲的 JSON 更重（按 JSON 挑会挑甲）"
-    assert module.slice_weight(heavy_json) < module.slice_weight(heavy_lines), "fixture 前提：乙渲染出的行更重（必须挑乙）"
-    assert not module.fit_items(sorted(heavy_json, key=module.query_sort_key), 700)[1], "甲自己装得下"
-    assert module.fit_items(sorted(heavy_lines, key=module.query_sort_key), 700)[1], "乙自己会溢出"
-    warnings = module.query_budget_warnings({"items": items, "state_revision": 700, "journal": []}, None)
-    assert any("最坏查询" in warning for warning in warnings), "挑错切片会让超编的乙被漏报——切片轻重必须按渲染后的行算"
-
-    # 少而长 对 多而短：只比断言字节会挑「甲」，可每行还有 14 字节固定开销，「乙」渲染后更重。
-    def entry(number: int, level: str, value: str | None, chars: int) -> dict[str, Any]:
-        return {**item(number, value or "", "文" * chars), "scope": {"level": level, "value": value}}
-
-    mixed = {}
-    for index in range(12):
-        mixed[f"AP{index + 1:03d}"] = entry(index + 1, "global", None, 40)
-    mixed["AP013"] = entry(13, "global", None, 6)
-    for index in range(3):
-        mixed[f"AP{index + 20:03d}"] = entry(index + 20, "genre", "甲", 40)
-    for index in range(5):
-        mixed[f"AP{index + 30:03d}"] = entry(index + 30, "genre", "乙", 23)
-    few_long = [e for e in mixed.values() if e["scope"]["value"] == "甲"]
-    many_short = [e for e in mixed.values() if e["scope"]["value"] == "乙"]
-    assert sum(len(e["assertion"].encode("utf-8")) for e in few_long) > sum(len(e["assertion"].encode("utf-8")) for e in many_short)
-    assert module.slice_weight(few_long) < module.slice_weight(many_short), "fixture 前提：乙渲染后更重"
-    library = {"items": mixed, "state_revision": 700, "journal": []}
-    assert module.merged_query(library, None, {"prose_style"}, {"genre": "乙", "workflow": None})[1], "真实查询乙会漏条"
-    assert any("最坏查询" in w for w in module.query_budget_warnings(library, None)), "每行固定开销必须算进切片轻重"
+const entry = (number, level, value, chars) => ({ ...item(number, value || '', '文'.repeat(chars)), scope: { level, value } });
+const mixed = {};
+for (let i = 0; i < 12; i++) mixed[`AP${String(i + 1).padStart(3, '0')}`] = entry(i + 1, 'global', null, 40);
+mixed['AP013'] = entry(13, 'global', null, 6);
+for (let i = 0; i < 3; i++) mixed[`AP${String(i + 20).padStart(3, '0')}`] = entry(i + 20, 'genre', '甲', 40);
+for (let i = 0; i < 5; i++) mixed[`AP${String(i + 30).padStart(3, '0')}`] = entry(i + 30, 'genre', '乙', 23);
+const fewLong = Object.values(mixed).filter((e) => e.scope.value === '甲');
+const manyShort = Object.values(mixed).filter((e) => e.scope.value === '乙');
+assert(fewLong.reduce((a, e) => a + Buffer.byteLength(e.assertion, 'utf8'), 0) > manyShort.reduce((a, e) => a + Buffer.byteLength(e.assertion, 'utf8'), 0));
+assert(mod.sliceWeight(fewLong) < mod.sliceWeight(manyShort));
+const library = { items: mixed, state_revision: 700, journal: [] };
+assert(mod.mergedQuery(library, null, new Set(['prose_style']), { genre: '乙', workflow: null }).omittedIds.length > 0);
+assert(mod.queryBudgetWarnings(library, null).some((w) => w.includes('最坏查询')));
+"""
+    run_node_check(js)
 
 
 def assert_omitted_follow_priority_and_lines_fit() -> None:
-    """装填只量执行者读到的行；漏项全数列出、按候选优先级排序、附断言首句。
-
-    漏项清单不进执行者 prompt，所以不封顶——作者要知道的是哪几条没带上，
-    清单截断会让排在后面的条目永远不被提起。
-    """
-    module = load_tool_module()
-    items = [{
-        "id": f"AP{number:03d}",
-        "kind": "prose_style",
-        "scope": {"level": "global", "value": None},
-        "assertion": f"第{number}条" + "文" * 36,
-        "importance": "medium",
-        "updated_revision": 100 - number,
-        "confirmation_count": 1,
-    } for number in range(1, 41)]
-    items.sort(key=module.query_sort_key)
-    result, omitted = module.fit_items([dict(item) for item in items], 500)
-    order = {item["id"]: index for index, item in enumerate(items)}
-    assert len(omitted) > 20, "fixture 必须漏到旧封顶 20 以上，才能证明漏项不再被截断"
-    assert len(result["items"]) + result["omitted"] == len(items), "条目守恒"
-    assert result["omitted_ids"] == omitted == sorted(omitted, key=order.__getitem__), "漏项全数列出且按候选优先级排序"
-    assert set(result["omitted_summaries"]) == set(omitted), "每个漏项都要有给作者看的首句"
-    assert all(len(summary) <= 15 for summary in result["omitted_summaries"].values())
-    assert result["lines"] == [f"- {item['assertion']}（{item['id']}）" for item in result["items"]], "lines 就是执行者读到的原文＋编号"
-    used = sum(len((line + "\n").encode("utf-8")) for line in result["lines"])
-    assert used <= module.QUERY_MAX_BYTES, "lines 必须装在注入预算内"
-    first_dropped = next(item for item in items if item["id"] == omitted[0])
-    assert used + module.line_bytes(first_dropped) > module.QUERY_MAX_BYTES, "第一个漏项确实装不下，不是被提前放弃"
-    # 写手读到的文字计 2048：40 个字（120 字节）的断言能装 15 条，旧的 JSON 外壳口径只装得下 8 条。
-    full = [{**item, "assertion": "文" * 40} for item in items[:15]]
-    assert not module.fit_items(full, 500)[1], "按行计量时 15 条 40 字断言必须全部装下"
-    assert set(result["omitted_importance"]) == set(omitted), "合并多次查询时要靠重要度重排漏项"
-    # 边界：lines 正好 2048 字节全部装下，多 1 字节最后一条就进漏项
-    exact = full + [{**items[15], "assertion": "文" * 8}]
-    assert sum(module.line_bytes(item) for item in exact) == module.QUERY_MAX_BYTES
-    assert not module.fit_items(exact, 500)[1], "正好 2048 字节必须全部装下"
-    over = full + [{**items[15], "assertion": "文" * 8 + "x"}]
-    assert module.fit_items(over, 500)[1] == [items[15]["id"]], "多 1 字节最后一条进漏项"
-    # 跳过不中断：装不下的长条不挡后面装得下的短条
-    queue = full[:14] + [{**items[20], "assertion": "长" * 250}, {**items[21], "assertion": "短"}]
-    skipped_result, skipped = module.fit_items(queue, 500)
-    assert skipped == [items[20]["id"]] and skipped_result["items"][-1]["id"] == items[21]["id"], "装不下的跳过，后面的短条照装"
+    """装填只量执行者读到的行；漏项全数列出、按候选优先级排序、附断言首句。"""
+    js = r"""
+const assert = require('assert');
+const mod = require(process.argv[1]);
+const items = Array.from({ length: 40 }, (_, idx) => {
+  const number = idx + 1;
+  return {
+    id: `AP${String(number).padStart(3, '0')}`, kind: 'prose_style',
+    scope: { level: 'global', value: null }, assertion: `第${number}条` + '文'.repeat(36),
+    importance: 'medium', updated_revision: 100 - number, confirmation_count: 1,
+  };
+});
+items.sort(mod.compareQueryItems);
+const { result, omittedIds: omitted } = mod.fitItems(items.map((x) => ({ ...x })), 500);
+const order = Object.fromEntries(items.map((item, idx) => [item.id, idx]));
+assert(omitted.length > 20);
+assert.equal(result.items.length + result.omitted, items.length);
+assert.deepEqual(result.omitted_ids, omitted);
+assert.deepEqual(omitted, [...omitted].sort((a, b) => order[a] - order[b]));
+assert.deepEqual(new Set(Object.keys(result.omitted_summaries)), new Set(omitted));
+assert(Object.values(result.omitted_summaries).every((s) => Array.from(s).length <= 15));
+assert.deepEqual(result.lines, result.items.map((item) => `- ${item.assertion}（${item.id}）`));
+const used = result.lines.reduce((a, line) => a + Buffer.byteLength(line + '\n', 'utf8'), 0);
+assert(used <= mod.QUERY_MAX_BYTES);
+const firstDropped = items.find((item) => item.id === omitted[0]);
+assert(used + mod.lineBytes(firstDropped) > mod.QUERY_MAX_BYTES);
+const full = items.slice(0, 15).map((item) => ({ ...item, assertion: '文'.repeat(40) }));
+assert.equal(mod.fitItems(full, 500).omittedIds.length, 0);
+assert.deepEqual(new Set(Object.keys(result.omitted_importance)), new Set(omitted));
+const exact = [...full, { ...items[15], assertion: '文'.repeat(8) }];
+assert.equal(exact.reduce((a, item) => a + mod.lineBytes(item), 0), mod.QUERY_MAX_BYTES);
+assert.equal(mod.fitItems(exact, 500).omittedIds.length, 0);
+const over = [...full, { ...items[15], assertion: '文'.repeat(8) + 'x' }];
+assert.deepEqual(mod.fitItems(over, 500).omittedIds, [items[15].id]);
+const queue = [...full.slice(0, 14), { ...items[20], assertion: '长'.repeat(250) }, { ...items[21], assertion: '短' }];
+const { result: skippedResult, omittedIds: skipped } = mod.fitItems(queue, 500);
+assert.deepEqual(skipped, [items[20].id]);
+assert.equal(skippedResult.items[skippedResult.items.length - 1].id, items[21].id);
+"""
+    run_node_check(js)
 
 
 def assert_single_root_layout(temporary: Path, input_path: Path) -> None:
@@ -439,6 +429,73 @@ def assert_book_dir_is_not_single_root(temporary: Path, input_path: Path) -> Non
     assert not memory_dir(nested).exists()
 
 
+def assert_write_lock_blocks_busy_and_serializes_writes(temporary: Path, input_path: Path) -> None:
+    """写锁在锁文件被占用时超时报错，并在并发 record 下串行化写入不丢更新。"""
+    lock_ws = temporary / "写锁工作区"
+    lock_ws.mkdir()
+    run("init", "--workspace", str(lock_ws))
+    lock_file = memory_dir(lock_ws) / ".author-memory.lock"
+    lock_file.write_text("pid=99999\n", encoding="utf-8")
+    try:
+        probe = subprocess.run(
+            [
+                NODE,
+                "-e",
+                (
+                    "const mod = require(process.argv[1]);"
+                    "const store = mod.projectStore(process.argv[2]);"
+                    "try {"
+                    "  mod.withStoreWriteLock(store, () => {}, { timeoutSeconds: 0.15 });"
+                    "  process.exit(1);"
+                    "} catch (err) {"
+                    "  if (!(err instanceof mod.AuthorMemoryError) || !/lock is busy or stale/.test(err.message)) process.exit(3);"
+                    "  process.stdout.write(err.message);"
+                    "}"
+                ),
+                str(TOOL),
+                str(lock_ws),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert probe.returncode == 0, f"busy lock must throw AuthorMemoryError: {probe.returncode} {probe.stdout} {probe.stderr}"
+    finally:
+        lock_file.unlink(missing_ok=True)
+
+    # 并发 4 个 record 子进程写同一工作区，全部成功且修订号连续推进到 4，无锁文件残留。
+    race_ws = temporary / "并发写锁工作区"
+    race_ws.mkdir()
+    procs = []
+    for idx in range(4):
+        ev_file = temporary / f"race-ev-{idx}.json"
+        ev_file.write_text(
+            json.dumps(
+                remember(f"race-{idx}", preference(f"并发偏好{idx}：保持短句节奏", f"作者说第{idx}条。")),
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        procs.append(
+            subprocess.Popen(
+                [NODE, str(TOOL), "record", "--workspace", str(race_ws), "--input", str(ev_file)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+        )
+    for proc in procs:
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"concurrent record failed: {out} {err}"
+    race_state = state(race_ws)
+    assert race_state["state_revision"] == 4, f"expected revision 4, got {race_state['state_revision']}"
+    assert len(race_state["items"]) == 4, f"expected 4 items, got {len(race_state['items'])}"
+    assert not (memory_dir(race_ws) / ".author-memory.lock").exists(), "lockfile must be cleaned up"
+    run("check", "--workspace", str(race_ws))
+
+
 def assert_single_root_case_insensitive_path(temporary: Path, input_path: Path) -> None:
     """大小写不敏感的文件系统（macOS APFS 默认）上，只差大小写的书根仍是同一目录。"""
     probe = temporary / "CaseProbe"
@@ -507,7 +564,6 @@ def main() -> None:
         assert {path.name for path in memory.iterdir()} == {
             "_author-memory-state.json",
             "作者画像.md",
-            "待确认.md",
             "变更记录.md",
         }
         run("check", "--workspace", str(workspace))
@@ -537,19 +593,24 @@ def main() -> None:
         assert "different content" in error.stderr
         assert snapshot(memory) == before_failure
 
-        # ---- #436：pending 只剩一种来源——作者原话范围含糊；推断管道不再写入 ----
-        pending = transaction(
-            "tx-pending",
+        # ---- 0.10：不再记待确认、冲突候选，也没有 decide；推断管道不再写入（#436）----
+        for status, extra in (("pending", {}), ("conflict", {"conflicts_with": ["AP001"]})):
+            candidate = transaction(f"tx-{status}-rejected", 1, [{"action": "remember", "preference": preference(
+                "候选不再写入", "大概这样吧。", status=status, **extra)}])
+            before_failure = snapshot(memory)
+            error = commit(workspace, input_path, candidate, expect=2)
+            assert "不再记待确认或冲突候选" in error.stderr, "拒写要告诉 agent 先问作者"
+            assert snapshot(memory) == before_failure
+        second = transaction(
+            "tx-second",
             1,
             [{"action": "remember", "preference": preference(
                 "倾向用物件细节替代直接心理说明",
-                "心理活动……大概还是落到东西上比较好吧。",
-                status="pending",
+                "以后心理活动落到东西上。",
             )}],
         )
-        commit(workspace, input_path, pending)
-        assert state(workspace)["items"]["AP002"]["status"] == "pending"
-        assert "AP002" in (memory / "待确认.md").read_text(encoding="utf-8")
+        commit(workspace, input_path, second)
+        assert state(workspace)["items"]["AP002"]["status"] == "active"
 
         for inferred_source in ("inferred_pattern", "repeated_correction"):
             inferred = transaction(
@@ -567,33 +628,33 @@ def main() -> None:
             assert "已不再写入" in error.stderr and "explicit_user" in error.stderr, "拒写要告诉 agent 该怎么改"
             assert snapshot(memory) == before_failure
 
-        decide = transaction(
-            "tx-decide",
+        restate = transaction(
+            "tx-restate",
             2,
-            [{
-                "action": "decide",
-                "item_id": "AP002",
-                "decision": "activate",
-                "quote": "对，这也是我的长期习惯。",
-                "reason": "author confirmed the candidate",
-            }],
+            [{"action": "remember", "preference": preference(
+                "倾向用物件细节替代直接心理说明",
+                "对，这也是我的长期习惯。",
+            )}],
         )
-        commit(workspace, input_path, decide)
-        assert state(workspace)["items"]["AP002"]["status"] == "active"
+        commit(workspace, input_path, restate)
+        assert state(workspace)["items"]["AP002"]["confirmation_count"] == 2
 
-        # 同 store 内的冲突候选：全局新说法与 AP001 矛盾，先记 conflict
-        conflict = transaction(
-            "tx-conflict",
+        third = transaction(
+            "tx-third",
             3,
             [{"action": "remember", "preference": preference(
                 "允许更长的试探性对话",
                 "以后对话慢一点，多试探几轮。",
-                status="conflict",
-                conflicts_with=["AP001"],
             )}],
         )
-        commit(workspace, input_path, conflict)
-        assert state(workspace)["items"]["AP003"]["status"] == "conflict"
+        commit(workspace, input_path, third)
+        # 直改 state 模拟旧版留下的冲突候选（冲突对象 AP001）：不进查询，只能 replace / forget。
+        legacy_conflict = state(workspace)
+        legacy_conflict["items"]["AP003"]["status"] = "conflict"
+        legacy_conflict["items"]["AP003"]["conflicts_with"] = ["AP001"]
+        save_state(workspace, legacy_conflict)
+        run("init", "--workspace", str(workspace))
+        assert "AP003" not in [item["id"] for item in query(workspace, "--kind", "prose_style")["items"]]
 
         illegal_activation = transaction(
             "tx-illegal-conflict-activation",
@@ -603,12 +664,12 @@ def main() -> None:
                 "item_id": "AP003",
                 "decision": "activate",
                 "quote": "启用它。",
-                "reason": "must still use replace",
+                "reason": "decide is gone",
             }],
         )
         before_failure = snapshot(memory)
         error = commit(workspace, input_path, illegal_activation, expect=2)
-        assert "must be activated with replace" in error.stderr
+        assert "decide 已移除" in error.stderr
         assert snapshot(memory) == before_failure
 
         replace = transaction(
@@ -695,11 +756,16 @@ def main() -> None:
 
         profile = memory / "作者画像.md"
         profile.write_text(profile.read_text(encoding="utf-8") + "手工污染\n", encoding="utf-8")
-        check_error = run("check", "--workspace", str(workspace), expect=2)
+        # Default check emits drift_warnings (exit 0); --strict exits 2.
+        soft_check = json.loads(run("check", "--workspace", str(workspace)).stdout)
+        assert soft_check["ok"] is True and len(soft_check["drift_warnings"]) == 1
+        assert "stale or edited" in soft_check["drift_warnings"][0]["message"]
+        assert "询问作者" in soft_check["drift_warnings"][0]["prompt"]
+        check_error = run("check", "--workspace", str(workspace), "--strict", expect=2)
         assert "stale or edited" in check_error.stderr
         replay = commit(workspace, input_path, reinforce)
         assert json.loads(replay.stdout)["replayed"] is True
-        run("check", "--workspace", str(workspace))
+        run("check", "--workspace", str(workspace), "--strict")
         assert "手工污染" not in profile.read_text(encoding="utf-8")
 
         record_event = remember("conversation-message-42", preference(
@@ -731,7 +797,7 @@ def main() -> None:
         final = state(workspace)
         assert final["state_revision"] == 9
         assert set(final["applied_transactions"]) == {
-            "tx-active", "tx-pending", "tx-decide", "tx-conflict", "tx-replace", "tx-forget", "tx-reinforce",
+            "tx-active", "tx-second", "tx-restate", "tx-third", "tx-replace", "tx-forget", "tx-reinforce",
             "record:conversation-message-42", "record:conversation-message-43",
         }
         assert all(record["item_ids"] for record in final["applied_transactions"].values())
@@ -769,7 +835,7 @@ def main() -> None:
         book_recorded = json.loads(record(workspace, input_path, remember("book-with-root", book_pref), "--book-root", str(book_root)).stdout)
         assert book_recorded["receipt"] == "Author Memory Receipt: r1 · BP001"
         assert book_recorded["store"] == "book" and book_recorded["book"] == "雾港来信"
-        assert {path.name for path in book_memory.iterdir()} == {"_author-memory-state.json", "作者画像.md", "待确认.md", "变更记录.md"}
+        assert {path.name for path in book_memory.iterdir()} == {"_author-memory-state.json", "作者画像.md", "变更记录.md"}
         book_state = state(book_root)
         assert book_state["book"] == "雾港来信" and book_state["items"]["BP001"]["scope"] == {"level": "book", "value": "雾港来信"}
         assert "BP001" in (book_memory / "作者画像.md").read_text(encoding="utf-8")
@@ -829,7 +895,7 @@ def main() -> None:
             "本书允许段尾抒情", "这本书例外。", status="conflict", scope_level="book", scope_value="雾港来信", conflicts_with=["AP007"],
         ))
         error = record(workspace, input_path, cross_conflict, "--book-root", str(book_root), expect=2)
-        assert "同一 store" in error.stderr and "本书例外" in error.stderr
+        assert "不再记待确认或冲突候选" in error.stderr
         assert state(book_root)["state_revision"] == 1 and state(workspace)["state_revision"] == 14
 
         # decide / forget 按编号前缀路由：BP 没传 --book-root 拒，传了就进书级
@@ -844,18 +910,21 @@ def main() -> None:
         assert book_commit["store"] == "book" and book_commit["item_ids"] == ["BP001", "BP002"]
         assert state(book_root)["items"]["BP001"]["superseded_by"] == "BP002"
 
-        # check 同时核对两级；书级画像被手改能查出
+        # check 同时核对两级；书级画像被手改默认出 drift_warnings，--strict 才 exit 2
         checked = json.loads(run("check", "--workspace", str(workspace), "--book-root", str(book_root)).stdout)
         assert checked["project"]["revision"] == 14 and checked["book"]["revision"] == 2 and checked["book"]["name"] == "雾港来信"
+        assert checked["drift_warnings"] == []
         book_profile = book_memory / "作者画像.md"
         book_profile.write_text(book_profile.read_text(encoding="utf-8") + "手工污染\n", encoding="utf-8")
-        assert "stale or edited" in run("check", "--workspace", str(workspace), "--book-root", str(book_root), expect=2).stderr
+        book_soft = json.loads(run("check", "--workspace", str(workspace), "--book-root", str(book_root)).stdout)
+        assert len(book_soft["drift_warnings"]) == 1 and "stale or edited" in book_soft["drift_warnings"][0]["message"]
+        assert "stale or edited" in run("check", "--workspace", str(workspace), "--book-root", str(book_root), "--strict", expect=2).stderr
         assert json.loads(commit(workspace, input_path, transaction("tx-book-replace", 1, [{
             "action": "replace", "old_ids": ["BP001"],
             "preference": replacement("本书对话可以慢，但不拿台词讲设定", "改一下说法。", scope_level="book", scope_value="雾港来信"),
         }]), "--book-root", str(book_root)).stdout)["replayed"] is True, "幂等重放也要重写快照"
         assert len(state(book_root)["items"]) == 2, "重放不得派生条目"
-        run("check", "--workspace", str(workspace), "--book-root", str(book_root))
+        run("check", "--workspace", str(workspace), "--book-root", str(book_root), "--strict")
 
         # 书目录改名后书名以 state 为准，不受目录名影响
         renamed_root = workspace / "长篇" / "雾港来信（改名）"
@@ -870,7 +939,7 @@ def main() -> None:
         legacy_root = legacy_workspace / "长篇" / "甲"
         legacy_root.mkdir(parents=True)
         record(legacy_workspace, input_path, remember("seed-global", preference("全局：动词承重", "记住：动词承重。")))
-        record(legacy_workspace, input_path, remember("seed-pending", preference("甲书候选：章末留钩子", "这本书章末……留个钩子吧。", status="pending")))
+        record(legacy_workspace, input_path, remember("seed-second", preference("甲书候选：章末留钩子", "记住：章末留个钩子。")))
         legacy_state = state(legacy_workspace)
         # 直改 state 模拟升级前的库：AP002 是甲书 active，AP003 是甲书 conflict（冲突对象是全局 AP001），
         # AP004 是甲书 pending，AP005 是乙书 active。
@@ -946,7 +1015,10 @@ def main() -> None:
         # 回滚项目级到迁移前，模拟第二步写入失败；窗口里作者确认了 AP007、退役了 AP008
         save_state(legacy_workspace, before_project)
         run("init", "--workspace", str(legacy_workspace))
-        record(legacy_workspace, input_path, event("window-decide", {"action": "decide", "item_id": "AP007", "decision": "activate", "quote": "对。", "reason": "窗口内确认"}))
+        window = state(legacy_workspace)  # 窗口里旧版工具确认了 AP007
+        window["items"]["AP007"]["status"] = "active"
+        save_state(legacy_workspace, window)
+        run("init", "--workspace", str(legacy_workspace))
         resumed = json.loads(run("migrate", "--workspace", str(legacy_workspace), "--book-root", str(b_root)).stdout)
         assert resumed["migrated"] == [{"from": "AP005", "to": "BP001"}, {"from": "AP007", "to": "BP002"}, {"from": "AP008", "to": "BP003"}], "重跑复用已建编号，不重复建条，也不因源条目状态变化锁死"
         b_state = state(b_root)
@@ -955,6 +1027,11 @@ def main() -> None:
         assert all(state(legacy_workspace)["items"][item_id]["status"] == "superseded" for item_id in ("AP005", "AP007", "AP008"))
         run("check", "--workspace", str(legacy_workspace), "--book-root", str(b_root))
         assert [item["id"] for item in query(legacy_workspace, "--kind", "prose_style", "--book-root", str(b_root))["items"]][:2] == ["BP003", "BP001"]
+        # 旧版待确认条目不进查询；作者把同一句话再说一次就生效。
+        assert "BP002" not in [item["id"] for item in query(legacy_workspace, "--kind", "prose_style", "--book-root", str(b_root))["items"]]
+        restated = json.loads(record(legacy_workspace, input_path, remember("restate-legacy-pending", preference(
+            "乙书补充：章末留白", "对，章末留白。", scope_level="book", scope_value="乙")), "--book-root", str(b_root)).stdout)
+        assert restated["item_ids"] == ["BP002"] and state(b_root)["items"]["BP002"]["status"] == "active"
 
         # ---- 预算提醒在两级 store 下的口径 ----
         auto_workspace = Path(temporary) / "自动初始化工作区"
@@ -993,15 +1070,19 @@ def main() -> None:
         assert query(auto_workspace, "--kind", "story_design", "--genre", "甜宠")["items"] == []
         run("check", "--workspace", str(auto_workspace))
 
-        # 断言限一句话：新建条目超 120 字节直接拒（存量条目的强化不受此限，见下方用例）
+        # 断言超 120 字节降为软提醒（成功落盘并带 warning），不再阻断写入
         long_assertion = transaction(
             "tx-assertion-too-long",
             state(auto_workspace)["state_revision"],
-            [{"action": "remember", "preference": preference("长" * 45, "太长的断言应当拆条。")}],
+            [{"action": "remember", "preference": preference("长" * 45, "较长断言应给提醒而非硬拦。")}],
         )
-        error = commit(auto_workspace, input_path, long_assertion, expect=2)
-        assert "超出 120 字节上限" in error.stderr
-        assert "强化" in error.stderr, "报错要告诉 agent 重申老条目该怎么走"
+        long_res = json.loads(commit(auto_workspace, input_path, long_assertion).stdout)
+        assert long_res["ok"] is True
+        assert any("120 字节" in w for w in long_res["warnings"]), long_res["warnings"]
+        # 清理这条测试偏好，不影响后续预算提醒精确用例
+        commit(auto_workspace, input_path, transaction("tx-forget-long", state(auto_workspace)["state_revision"], [{
+            "action": "forget", "item_id": long_res["item_ids"][0], "quote": "撤回测试条", "reason": "cleanup",
+        }]))
 
         # 提醒制：把「正文初稿/续写」组合撑到超编的写入照常成功，回执带 warnings
         before_revision = state(auto_workspace)["state_revision"]
@@ -1148,12 +1229,60 @@ def main() -> None:
         assert len(after_legacy["items"]) == 1, "强化路径不得派生重复条目"
         assert after_legacy["items"]["AP001"]["confirmation_count"] == 2
         run("check", "--workspace", str(legacy_long_workspace))
-        new_long = record(legacy_long_workspace, input_path, remember("legacy-new-long", preference(legacy_assertion + "再补一句。", "新的长断言。")), expect=2)
-        assert "超出 120 字节上限" in new_long.stderr, "新建条目仍受一句话上限约束"
+        # CRLF regression: derived views rewritten with \r\n (e.g. git autocrlf=true on Windows) must still pass check
+        profile_path = memory_dir(legacy_long_workspace) / "作者画像.md"
+        profile_path.write_bytes(profile_path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+        run("check", "--workspace", str(legacy_long_workspace))
+        new_long = json.loads(record(legacy_long_workspace, input_path, remember("legacy-new-long", preference(legacy_assertion + "再补一句。", "新的长断言。"))).stdout)
+        assert new_long["ok"] is True
+        assert any("120 字节" in w for w in new_long["warnings"]), "新建长断言应出软提醒而不阻断"
+
+        # ---- 软视图上限（>12KB 作者画像提醒放行）vs 64 KiB 安全硬上限（拒写零落盘） ----
+        soft_view_ws = Path(temporary) / "软视图工作区"
+        soft_view_ws.mkdir()
+        run("init", "--workspace", str(soft_view_ws))
+        big_batch = [
+            {"action": "remember", "preference": preference(
+                f"偏好{i:03d}：" + "叙" * 180,
+                f"原话{i}",
+            )}
+            for i in range(30)
+        ]
+        soft_view_res = json.loads(commit(soft_view_ws, input_path, transaction("tx-soft-profile", 0, big_batch)).stdout)
+        assert soft_view_res["ok"] is True
+        assert len((memory_dir(soft_view_ws) / "作者画像.md").read_bytes()) > 12288
+        assert any("12288 字节" in w for w in soft_view_res["warnings"]), soft_view_res["warnings"]
+        run("check", "--workspace", str(soft_view_ws), "--strict")
+
+        # 超过 65536 字节硬帽必须拒写且零改动
+        hit_hard_cap = False
+        for batch_idx in range(1, 6):
+            rev = state(soft_view_ws)["state_revision"]
+            extra_batch = [
+                {"action": "remember", "preference": preference(
+                    f"超限{batch_idx}-{i:03d}：" + "叙" * 200,
+                    f"原话{batch_idx}-{i}",
+                )}
+                for i in range(25)
+            ]
+            before_snap = snapshot(memory_dir(soft_view_ws))
+            write_json(input_path, transaction(f"tx-hard-{batch_idx}", rev, extra_batch))
+            res_proc = subprocess.run(
+                [NODE, str(TOOL), "commit", "--workspace", str(soft_view_ws), "--input", str(input_path)],
+                cwd=REPO, text=True, encoding="utf-8", capture_output=True, check=False,
+            )
+            if res_proc.returncode == 2:
+                assert "exceeds hard cap of 65536 bytes" in res_proc.stderr, res_proc.stderr
+                assert snapshot(memory_dir(soft_view_ws)) == before_snap
+                hit_hard_cap = True
+                break
+            assert res_proc.returncode == 0, res_proc.stderr
+        assert hit_hard_cap, "must eventually hit the 65536 bytes hard cap"
 
         assert_single_root_layout(Path(temporary), input_path)
         assert_book_dir_is_not_single_root(Path(temporary), input_path)
         assert_single_root_case_insensitive_path(Path(temporary), input_path)
+        assert_write_lock_blocks_busy_and_serializes_writes(Path(temporary), input_path)
         assert_other_store_failure_is_nonfatal(Path(temporary), input_path)
         assert_no_false_negatives()
         assert_omitted_follow_priority_and_lines_fit()
@@ -1162,8 +1291,8 @@ def main() -> None:
     # 只锚 prompt 与运行时 CLI / 槽位的对接片段，不钉措辞
     injection_contracts = {
         # 写一章的填槽说明随「只在交给写手时才用」迁到 agent-calls.md（v0.8.2）。
-        REPO / "skills/story-long-write/references/agent-calls.md": (
-            "`author_preferences`",
+        REPO / "skills/story-long-write/scripts/build_writer_prompt.js": (
+            "——— 作者偏好（",
         ),
         # 查到的偏好要进子代理 prompt 的槽位，否则 query 照跑、结果到不了写手。
         # 短篇派写手的 prompt 同样随「只在交给写手时才用」迁到 agent-calls.md（v0.8.2）。
@@ -1171,17 +1300,16 @@ def main() -> None:
             "作者偏好 query",
             "\n作者偏好：{",
         ),
-        # 去味交给写手的 prompt 随「只在交给写手时才用」迁到 agent-calls.md（v0.8.3）。
-        REPO / "skills/story-deslop/references/agent-calls.md": (
+        # 去味交给写手的 prompt 已并入 story-deslop/SKILL.md。
+        REPO / "skills/story-deslop/SKILL.md": (
             "\n作者偏好：{",
         ),
         REPO / "skills/story-short-write/SKILL.md": (
             "query --workspace {工作区} --book-root {项目目录} --kind prose_style --kind story_design",
             "没装下的",
         ),
-        # 装不下的习惯要用原话告诉作者（dsh#61）：组装脚本拼好那句话，单章与日更批末汇报模板各有一行接住。
-        REPO / "skills/story-long-write/references/workflow-chapter.md": ("习惯没带上",),
-        REPO / "skills/story-long-write/references/workflow-daily.md": ("习惯没带上",),
+        # 装不下的习惯要用原话告诉作者（dsh#61）：组装脚本拼好那句话，单章与日更汇报模板各有一行接住。
+        REPO / "skills/story-long-write/references/flow-drafting.md": ("习惯没带上",),
     }
     for path, required_fragments in injection_contracts.items():
         # 单行转义 prompt 与 fenced 多行 prompt 都必须实际传递同一字段。
@@ -1192,28 +1320,22 @@ def main() -> None:
     owners = ("story-long-write", "story-short-write")
     expected_protocols = {REPO / "skills" / owner / "references" / name
                           for owner in owners
-                          for name in ("author-memory.md", "author-memory-maintenance.md")}
+                          for name in ("author-memory.md",)}
     assert set((REPO / "skills").glob("*/references/author-memory*.md")) == expected_protocols
-    assert set((REPO / "skills").glob("*/scripts/author_memory_commit.py")) == {
-        REPO / "skills" / owner / "scripts/author_memory_commit.py" for owner in owners}
+    assert set((REPO / "skills").glob("*/scripts/author_memory_commit.js")) == {
+        REPO / "skills" / owner / "scripts/author_memory_commit.js" for owner in owners}
     # #436：写作入口和协议不再引导推断写入。
     for path in sorted(expected_protocols) + [REPO / "skills" / owner / "SKILL.md" for owner in owners]:
         content = path.read_text(encoding="utf-8")
         assert "repeated_correction" not in content and "inferred_pattern" not in content, f"{path} 仍在引导推断写入"
-    # v0.8.2：协议按作者时刻拆分——记一条偏好的时刻只读 author-memory.md，少见时刻的规则在维护文件。
-    # 只锚小节与指路，防止规则被悄悄删掉或挪回常读文件。
-    moment_anchors = {
-        "author-memory.md": ("author-memory-maintenance.md", "## 回执怎么告诉作者", "## 记不记、记成什么", "record --workspace", "query  --workspace"),
-        "author-memory-maintenance.md": ("## 整理作者记忆", "## 任务映射表", "## 单书布局", "## 存量迁移", "## 冲突候选", "12288", "migrate --workspace", "commit  --workspace", "check   --workspace"),
-    }
-    for name, fragments in moment_anchors.items():
-        for path in sorted(path for path in expected_protocols if path.name == name):
-            content = path.read_text(encoding="utf-8")
-            for fragment in fragments:
-                assert fragment in content, f"{path} 缺少作者记忆时刻锚点：{fragment}"
-    hot = (REPO / "skills/story-long-write/references/author-memory.md").read_text(encoding="utf-8")
-    for rare in ("## 整理作者记忆", "12288", "migrate --workspace", "commit  --workspace"):
-        assert rare not in hot, f"少见时刻规则回流到 author-memory.md：{rare}"
+    # 0.10：两份协议合成一份，只锚小节与命令，防止规则被悄悄删掉；待确认、冲突、decide 不再回流。
+    for path in sorted(expected_protocols):
+        content = path.read_text(encoding="utf-8")
+        for fragment in ("## 回执怎么告诉作者", "## 记不记、记成什么", "## 改、忘与整理", "record  --workspace",
+                         "query   --workspace", "migrate --workspace", "check   --workspace", "12288"):
+            assert fragment in content, f"{path} 缺少作者记忆锚点：{fragment}"
+        for gone in ('"status": "pending"', '"action":"decide"', "author-memory-maintenance.md", "技术备注"):
+            assert gone not in content, f"{path} 仍引导已删的作者记忆机制：{gone}"
 
     print("OK: author-memory transaction behavior")
 

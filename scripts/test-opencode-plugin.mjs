@@ -4,13 +4,29 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const srcDir = path.join(repoRoot, "skills/story-setup/references/opencode");
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "story-opencode-plugin-")));
 const originalCwd = process.cwd();
+const originalExecSync = childProcess.execSync;
+const originalSpawnSync = childProcess.spawnSync;
+const childProcessCalls = [];
+
+// 用真实 child_process 调用的薄代理记录 options：这会覆盖插件和共享核实际解构到的
+// execSync/spawnSync，能验证运行时参数，而不是只扫源码里有没有 windowsHide 字样。
+childProcess.execSync = (command, options) => {
+  childProcessCalls.push({ method: "execSync", command, options });
+  return originalExecSync(command, options);
+};
+childProcess.spawnSync = (command, args, options) => {
+  childProcessCalls.push({ method: "spawnSync", command, args, options });
+  return originalSpawnSync(command, args, options);
+};
+syncBuiltinESMExports();
 
 // plugin.ts imports "./lib/story_hook_core.js"（与 ZCode 共享的 prose-guard 核，部署到
 // .opencode/plugins/lib/）。仓库源码里核是平铺的，只有部署布局才有 lib/ 子目录；在 tmp 里
@@ -65,6 +81,7 @@ try {
   }
   assert.equal(typeof hooks.tool["execute.before"], "function");
   assert.equal(typeof hooks.tool["execute.after"], "function");
+  assert.equal(typeof hooks.session.context, "function");
   assert.equal(typeof hooks.session.compaction, "function");
 
   // async 包一层：钩子同步 throw 也表现为 rejected promise，与运行时的 Promise 包装一致。
@@ -155,16 +172,43 @@ try {
 
   fs.writeFileSync("book/正文/第002章_续写.md", "已有正文。\n", "utf8");
   await before("edit", { path: "book/正文/第002章_续写.md" });
+  // 损坏的 _tracking-state.json（100% 确定性错误）仍须硬拦
+  fs.writeFileSync("book/追踪/_tracking-state.json", "{corrupt-json\n", "utf8");
+  await assert.rejects(
+    () => before("edit", { path: "book/正文/第002章_续写.md" }),
+    /无法解析/,
+    "corrupt _tracking-state.json must still hard-block"
+  );
+  // 手工修改 上下文.md 导致状态修订不一致：软门禁放行（不 throw），并在 execute.after 附上非阻断提醒
   fs.writeFileSync(
     "book/追踪/_tracking-state.json",
     JSON.stringify({ schema_version: 4, state_revision: 1, last_committed_chapter: 0 }) + "\n",
     "utf8"
   );
-  await assert.rejects(
-    () => before("edit", { path: "book/正文/第002章_续写.md" }),
-    /mode=revision 事务重建派生视图/,
-    "existing prose revision must be blocked while derived state is inconsistent"
+  await before("edit", { path: "book/正文/第002章_续写.md" });
+  const revAfterOutput = await after("edit", { path: "book/正文/第002章_续写.md" }, "edit complete");
+  assert.match(revAfterOutput, /写正文前软门禁提醒/);
+  assert.match(revAfterOutput, /状态修订/);
+
+  // 上一章疑似毒句式 + 跳章首建：均软门禁放行（不 throw），并在 execute.after 附上提醒
+  writeCleanState("book", 1);
+  fs.writeFileSync(
+    "book/正文/第001章_开局.md",
+    `${"街灯一盏盏亮起。".repeat(30)}\n声音不大，却带着一股狠劲。他声音不高，却压住了整间屋子。\n他把门关上了。\n`,
+    "utf8"
   );
+  fs.writeFileSync("book/大纲/细纲_第6章.md", "# 细纲\n江晨在雨夜推开旧书店的门，发现柜台后坐着失踪三年的师父，两人对视良久。\n", "utf8");
+  await before("write", { path: "book/正文/第006章_跳章.md" });
+  const jumpAfterOutput = await after("write", { path: "book/正文/第006章_跳章.md" }, "write complete");
+  assert.match(jumpAfterOutput, /写正文前软门禁提醒/);
+  assert.match(jumpAfterOutput, /有意跳章起草/);
+  fs.writeFileSync("book/大纲/细纲_第2章.md", "# 细纲\n江晨在雨夜推开旧书店的门，发现柜台后坐着失踪三年的师父，两人对视良久。\n", "utf8");
+  fs.unlinkSync("book/正文/第002章_续写.md");
+  await before("write", { path: "book/正文/第002章_续写.md" });
+  const toxicAfterOutput = await after("write", { path: "book/正文/第002章_续写.md" }, "write complete");
+  assert.match(toxicAfterOutput, /写正文前软门禁提醒/);
+  assert.match(toxicAfterOutput, /疑似 AI 毒句式/);
+  fs.writeFileSync("book/正文/第002章_续写.md", "已有正文。\n", "utf8");
   writeCleanState("book", 3);
 
   await assert.rejects(
@@ -186,7 +230,7 @@ try {
   await before("patch", { patchText: addPatch("book/正文/第004章_补丁.md") });
 
   // *** Move to: 是 patch 的搬家/改名形态，落盘路径是目的地。目标抽取的各形态（Delete+Move、
-  // 搬出 正文/、纯 Delete）归 test-prose-net-parity.sh B 段；这里只验插件把 patchText 交给核、
+  // 搬出 正文/、纯 Delete）归 test-story-hook-core.mjs；这里只验插件把 patchText 交给核、
   // 并按目的地章号拦下（源 draft.md 不是正文，本就不该被判）。
   const movePatch = (source, destination) =>
     `*** Begin Patch\n*** Update File: ${source}\n*** Move to: ${destination}\n+正文第一句。\n*** End Patch\n`;
@@ -255,6 +299,16 @@ try {
   assert.match(moveAfterOutput, /正文兜底检测（book\/正文\/第009章_搬家\.md）/);
   assert.match(moveAfterOutput, /占位符/);
 
+  // Shell 重定向写正文的写后兜底：与 write/edit/patch 一样扫落盘后的目标章
+  const shellAfterOutput = await after(
+    "shell",
+    { command: "cat draft.md > book/正文/第001章_开局.md" },
+    "shell write complete"
+  );
+  assert.match(shellAfterOutput, /正文兜底检测（book\/正文\/第001章_开局\.md）/);
+  assert.match(shellAfterOutput, /占位符/);
+  assert.equal(await after("shell", { command: "ls -la" }, "unchanged"), "unchanged");
+
   // 失败的工具调用不做写后兜底：结果原样保留
   const failed = { tool: "write", input: { path: "book/正文/第001章_开局.md" }, status: "error", error: { message: "x" } };
   await hooks.tool["execute.after"](failed);
@@ -299,8 +353,124 @@ try {
   await hooks.session.compaction(compact);
   assert(compact.system.some((part) => part.type === "text" && part.text.includes("Writing context: book/追踪/上下文.md")));
 
+  // session.context：主会话首轮请求注入部署状态、agents_version 过期提醒、当前书目上下文与连续性提醒；同会话后续轮次与子代理跳过。
+  const currentAgentsVer = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "scripts/current-contract.json"), "utf8")
+  ).agents_version;
+  fs.writeFileSync(".story-deployed", "target_cli: claude-code\n", "utf8");
+  const subagentCtx = { sessionID: "ses_1", agent: "consistency-checker", system: [] };
+  await hooks.session.context(subagentCtx);
+  assert.equal(subagentCtx.system.length, 0, "subagent requests must skip main-session context injection");
+
+  const primaryCtx = { sessionID: "ses_1", agent: "code", system: [] };
+  await hooks.session.context(primaryCtx);
+  assert.equal(primaryCtx.system.length, 1);
+  assert.match(primaryCtx.system[0].text, /缺少数字 agents_version/);
+  assert.match(primaryCtx.system[0].text, /当前部署标记未包含 opencode/);
+  assert.match(primaryCtx.system[0].text, /\[story context\] 当前书目：book。继续长篇写作前先读取 book\/追踪\/上下文\.md。/);
+
+  const secondTurnCtx = { sessionID: "ses_1", agent: "code", system: [] };
+  await hooks.session.context(secondTurnCtx);
+  assert.equal(secondTurnCtx.system.length, 0, "same session must not re-inject session context on every turn");
+
+  fs.writeFileSync(".story-deployed", `agents_version: ${currentAgentsVer - 1}\ntarget_cli: opencode\n`, "utf8");
+  const staleVerCtx = { sessionID: "ses_stale", agent: "code", system: [] };
+  await hooks.session.context(staleVerCtx);
+  assert.match(staleVerCtx.system[0].text, new RegExp(`低于 v${currentAgentsVer}`));
+  assert.match(staleVerCtx.system[0].text, /\/story-setup/);
+
+  fs.writeFileSync(".story-deployed", `agents_version: ${currentAgentsVer + 1}\ntarget_cli: opencode\n`, "utf8");
+  const futureVerCtx = { sessionID: "ses_future", agent: "code", system: [] };
+  await hooks.session.context(futureVerCtx);
+  assert.match(futureVerCtx.system[0].text, new RegExp(`高于本 hook 支持的 v${currentAgentsVer}`));
+  assert.match(futureVerCtx.system[0].text, /不要降级覆盖/);
+
+  fs.writeFileSync(".story-deployed", `agents_version: ${currentAgentsVer}\ntarget_cli: opencode\n`, "utf8");
+  const currentVerCtx = { sessionID: "ses_current", agent: "code", system: [] };
+  await hooks.session.context(currentVerCtx);
+  assert.ok(!currentVerCtx.system[0].text.includes(`低于 v${currentAgentsVer}`));
+  assert.ok(!currentVerCtx.system[0].text.includes("高于本 hook"));
+  assert.ok(!currentVerCtx.system[0].text.includes("缺少数字 agents_version"));
+  fs.unlinkSync(".story-deployed");
+
+  // 共享核 staged commit 检查也会拉 git。直接调用已部署布局中的真实模块，代理只记录并
+  // 转发，确保断言命中 stagedMarkdownWarnings() 实际传给 spawnSync 的 options。
+  const require = createRequire(import.meta.url);
+  const core = require(path.join(deployDir, "lib", "story_hook_core.js"));
+  core.stagedMarkdownWarnings(tmp);
+
+  const projectRootCalls = childProcessCalls.filter(
+    (call) => call.method === "execSync" && call.command === "git rev-parse --show-toplevel"
+  );
+  assert(projectRootCalls.length > 0, "projectRoot() must exercise execSync");
+  assert(
+    projectRootCalls.every((call) => call.options?.windowsHide === true),
+    "projectRoot() must hide the git console window on Windows"
+  );
+
+  const tryGitCalls = childProcessCalls.filter(
+    (call) => call.method === "execSync" && /^git diff --name-only(?: --cached)?$/.test(call.command)
+  );
+  assert.equal(tryGitCalls.length, 2, "preCompactOutput() must exercise both tryGit() calls");
+  assert(
+    tryGitCalls.every((call) => call.options?.windowsHide === true),
+    "tryGit() must hide the git console window on Windows"
+  );
+
+  const stagedWarningCalls = childProcessCalls.filter(
+    (call) => call.method === "spawnSync" && call.command === "git" && call.args?.includes("--cached")
+  );
+  assert.equal(stagedWarningCalls.length, 1, "stagedMarkdownWarnings() must exercise spawnSync once");
+  assert.equal(
+    stagedWarningCalls[0].options?.windowsHide,
+    true,
+    "stagedMarkdownWarnings() must hide the git console window on Windows"
+  );
+
+  // shell git commit 暂存提醒：execute.before 在提交清暂存区前捕获硬编码角色属性，execute.after
+  // 在 pre-commit 未输出过警告时补齐到工具结果；若 pre-commit 已输出则不重复追加。
+  fs.writeFileSync("book/正文/第001章_开局.md", "他今年年龄：18，走进了旧书店。\n", "utf8");
+  execFileSync("git", ["-C", tmp, "add", "book/正文/第001章_开局.md"]);
+  await hooks.tool["execute.before"]({
+    id: "call_commit_1",
+    tool: "shell",
+    input: { command: "git commit -m 'test commit'" },
+  });
+  const commitEvent = {
+    id: "call_commit_1",
+    tool: "shell",
+    input: { command: "git commit -m 'test commit'" },
+    status: "completed",
+    result: { content: "[main abc1234] test commit" },
+  };
+  await hooks.tool["execute.after"](commitEvent);
+  assert.match(commitEvent.result.content, /Story Commit Warnings/);
+  assert.match(commitEvent.result.content, /正文硬编码角色属性/);
+
+  await hooks.tool["execute.before"]({
+    id: "call_commit_2",
+    tool: "shell",
+    input: { command: "git commit -m 'test commit'" },
+  });
+  const dedupCommitEvent = {
+    id: "call_commit_2",
+    tool: "shell",
+    input: { command: "git commit -m 'test commit'" },
+    status: "completed",
+    result: { content: "=== Story Commit Warnings（advisory only）===\nexisting\n=== End Warnings ===" },
+  };
+  await hooks.tool["execute.after"](dedupCommitEvent);
+  assert.equal(
+    dedupCommitEvent.result.content.match(/Story Commit Warnings/g)?.length,
+    1,
+    "must not duplicate Story Commit Warnings when pre-commit hook already emitted it"
+  );
+
   console.log("OK: OpenCode plugin guards outlines and reports after-write findings behaviorally");
 } finally {
+  childProcess.execSync = originalExecSync;
+  childProcess.spawnSync = originalSpawnSync;
+  syncBuiltinESMExports();
   process.chdir(originalCwd);
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXPECTED_COUNT=13
+EXPECTED_COUNT=14
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ohstory-codex-e2e.XXXXXX")"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -24,7 +24,7 @@ cp "$REPO_ROOT"/skills/story-setup/references/codex/agents/*.toml \
   "$WORKSPACE/.codex/agents/"
 cp "$REPO_ROOT/skills/story-setup/references/codex/hooks/hooks.json" \
   "$WORKSPACE/.codex/hooks.json"
-cp "$REPO_ROOT"/skills/story-setup/references/codex/hooks/{story_codex_hook.py,run-story-hook.sh,run-story-hook.cmd} \
+cp "$REPO_ROOT"/skills/story-setup/references/codex/hooks/{story_codex_hook.js,story_hook_core.js,run-story-hook.sh,run-story-hook.cmd} \
   "$WORKSPACE/.codex/hooks/"
 cp "$REPO_ROOT/skills/story-setup/references/codex/AGENTS.md.tmpl" \
   "$WORKSPACE/AGENTS.md"

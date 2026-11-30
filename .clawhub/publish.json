@@ -55,7 +55,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "1a3d138221df6a1401bce3e02eeb11b80853c3ee8362737cf8b00a41ad66dbd6",
+      "packageDigest": "7b8488869cfc9aeb910c3609a2ea0cba70859a0d52f6d0ad626005f300d0e5c9",
       "path": "skills/story",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -65,17 +65,17 @@
       },
       "runtimeDependsOn": [
         "bin:node",
-        "skill:worldwonderer/story-cover@1.1.10",
-        "skill:worldwonderer/story-deslop@1.1.34",
-        "skill:worldwonderer/story-import@1.0.30",
-        "skill:worldwonderer/story-long-analyze@1.1.29",
-        "skill:worldwonderer/story-long-scan@1.1.21",
-        "skill:worldwonderer/story-long-write@1.1.40",
-        "skill:worldwonderer/story-review@1.1.35",
-        "skill:worldwonderer/story-setup@1.1.38",
-        "skill:worldwonderer/story-short-analyze@1.1.25",
-        "skill:worldwonderer/story-short-scan@1.1.18",
-        "skill:worldwonderer/story-short-write@1.1.29"
+        "skill:worldwonderer/story-cover@1.1.20",
+        "skill:worldwonderer/story-deslop@1.1.65",
+        "skill:worldwonderer/story-import@1.0.58",
+        "skill:worldwonderer/story-long-analyze@1.1.51",
+        "skill:worldwonderer/story-long-scan@1.1.33",
+        "skill:worldwonderer/story-long-write@1.2.28",
+        "skill:worldwonderer/story-review@1.1.70",
+        "skill:worldwonderer/story-setup@1.2.30",
+        "skill:worldwonderer/story-short-analyze@1.1.40",
+        "skill:worldwonderer/story-short-scan@1.1.29",
+        "skill:worldwonderer/story-short-write@1.2.24"
       ],
       "slug": "story",
       "supportedRuntimes": [],
@@ -85,7 +85,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.0.22"
+      "version": "1.0.63"
     },
     {
       "catalogMigration": true,
@@ -101,7 +101,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "6eb5234a5fb9b1c0391f61d81cb9ff885ededb521b6c978d715c2a26b6fb6f4c",
+      "packageDigest": "8eb5289bbba1560cacbe02f5d7bcd34f04c4165126db5fef0a6829c6f9ce5c32",
       "path": "skills/story-cover",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -120,7 +120,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.10"
+      "version": "1.1.20"
     },
     {
       "catalogMigration": true,
@@ -136,7 +136,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "c5930ddbcd8f52bf25d6df7ec251020e5984230973dd8dac7f7b3675de3faa40",
+      "packageDigest": "c13f1d8958d596460801600264e39f5f3c6a2572686a439b83472ed4aa052ef6",
       "path": "skills/story-deslop",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -145,8 +145,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-deslop",
       "supportedRuntimes": [],
@@ -156,7 +155,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.34"
+      "version": "1.1.65"
     },
     {
       "catalogMigration": true,
@@ -172,7 +171,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "1e302450ba7f3d5692d4257b63fcb24999b21930165a80e18ac15ac162ab4570",
+      "packageDigest": "8a713d2a89e12b89ed22fd57f30016b696da8461492c06b82abc8ad0d9e63a44",
       "path": "skills/story-import",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -181,8 +180,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-import",
       "supportedRuntimes": [],
@@ -192,7 +190,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.0.30"
+      "version": "1.0.58"
     },
     {
       "catalogMigration": true,
@@ -208,7 +206,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "22f641707e4254790697777865dadf1728132d509412ec1ba1f480f6e5ebdeb9",
+      "packageDigest": "a6e9bb74d73eb5513348a85c479412d27791204396140f735f95272b71e9281e",
       "path": "skills/story-long-analyze",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -217,6 +215,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
+        "bin:node",
         "bin:python"
       ],
       "slug": "story-long-analyze",
@@ -227,7 +226,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.29"
+      "version": "1.1.51"
     },
     {
       "catalogMigration": true,
@@ -243,7 +242,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "42a370d15def94ec8478376fb7e738e48157570c925d362eccef248a98947ad2",
+      "packageDigest": "df06c3082466737fa458dc41f98f0dfe3c2a2aa3659ea2b3d9a15d04009ca47f",
       "path": "skills/story-long-scan",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -263,7 +262,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.21"
+      "version": "1.1.33"
     },
     {
       "catalogMigration": true,
@@ -279,7 +278,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "12e1de083245f8f81a0ab24cd350a36f546913ad5a1e2c270a8f488760dd146a",
+      "packageDigest": "16f93c25fc24a782c61ef1b7d38c5ef5c9056b25cb25778ddf032d170bf184d3",
       "path": "skills/story-long-write",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -288,8 +287,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-long-write",
       "supportedRuntimes": [],
@@ -299,7 +297,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.40"
+      "version": "1.2.28"
     },
     {
       "catalogMigration": true,
@@ -315,7 +313,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "d670120fc69f7f0032c7edbd5dba7df6074b9a724b7ad44eee169bf700bb2da6",
+      "packageDigest": "3be7d1d337d18dd7ff4198803498bb9b1979883ec8cae5b22be9f9074beb3ac1",
       "path": "skills/story-review",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -324,8 +322,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-review",
       "supportedRuntimes": [],
@@ -335,7 +332,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.35"
+      "version": "1.1.70"
     },
     {
       "catalogMigration": true,
@@ -351,7 +348,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "71c01f99abfedc7a91be93dfb35cf5c5167ff3ae01ce3632ab85191ada7280ba",
+      "packageDigest": "3091f763707f999104b321e1e2ae8f2379a63ba9bded4175f48e408253905111",
       "path": "skills/story-setup",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -360,8 +357,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-setup",
       "supportedRuntimes": [],
@@ -371,7 +367,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.38"
+      "version": "1.2.30"
     },
     {
       "catalogMigration": true,
@@ -387,7 +383,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "3b3b585b9053d1cdc71e105b2589aa21c036dc4b7bcf699339515957ce91fd1a",
+      "packageDigest": "979ad307e266c8401ca74ab02fb5e9d0583f823d61d27136fad57a5efe77020d",
       "path": "skills/story-short-analyze",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -404,7 +400,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.25"
+      "version": "1.1.40"
     },
     {
       "catalogMigration": true,
@@ -420,7 +416,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "9d74a8c3286e415ef20bd3ae4f1dfba843bf480e5cd6dabf9d57021141cc5c06",
+      "packageDigest": "143c8394ef828d69241e0a2fe2591e7eef26ebd2092254d8ea6f01b2d16358d7",
       "path": "skills/story-short-scan",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -429,7 +425,8 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node"
+        "bin:node",
+        "optional-skill:browser-cdp"
       ],
       "slug": "story-short-scan",
       "supportedRuntimes": [],
@@ -439,7 +436,7 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.18"
+      "version": "1.1.29"
     },
     {
       "catalogMigration": true,
@@ -455,7 +452,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "8893d72aa559b70e550fadeadc05dcccf3e730f662b468f5ea3747bca3c666e1",
+      "packageDigest": "e9f863bad6cc15ed2e21a01eb127d4a895df40e40516f6f4b9d0144a9344f568",
       "path": "skills/story-short-write",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -464,8 +461,7 @@
         "status": "permission-recorded"
       },
       "runtimeDependsOn": [
-        "bin:node",
-        "bin:python"
+        "bin:node"
       ],
       "slug": "story-short-write",
       "supportedRuntimes": [],
@@ -475,7 +471,40 @@
         "chinese",
         "storytelling"
       ],
-      "version": "1.1.29"
+      "version": "1.2.24"
+    },
+    {
+      "categories": [
+        "creative",
+        "agents",
+        "knowledge"
+      ],
+      "displayName": "story-publish：发布准备",
+      "disposition": "excluded",
+      "excludeReason": "New skill publication identity and maintainer authorization remain under upstream review; bundled installs include it, standalone ClawHub story must handle its absence.",
+      "include": [
+        "**/*"
+      ],
+      "maintainer": "worldwonderer",
+      "path": "skills/story-publish",
+      "publisher": "worldwonderer",
+      "rebuildOn": [],
+      "rights": {
+        "evidence": "Pending upstream review of contributor authorization and publication identity.",
+        "status": "unconfirmed"
+      },
+      "runtimeDependsOn": [
+        "bin:node"
+      ],
+      "slug": "story-publish",
+      "supportedRuntimes": [],
+      "topics": [
+        "writing",
+        "fiction",
+        "chinese",
+        "storytelling"
+      ],
+      "version": "1.0.0"
     }
   ]
 }

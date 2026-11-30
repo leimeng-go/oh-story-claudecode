@@ -30,11 +30,16 @@ function fail(message) {
   process.exit(2)
 }
 
+const USAGE = "Usage: node generate-antigravity-agents.mjs [--source DIR] [--dest DIR] [-h|--help]\n"
+
 function parseArgs(argv) {
   const result = { source: DEFAULT_SOURCE, dest: DEFAULT_DEST }
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index]
-    if (token === "--source" || token === "--dest") {
+    if (token === "-h" || token === "--help") {
+      process.stdout.write(USAGE)
+      process.exit(0)
+    } else if (token === "--source" || token === "--dest") {
       const value = argv[++index]
       if (!value) fail(`${token} requires a path`)
       result[token.slice(2)] = path.resolve(value)
@@ -109,6 +114,16 @@ function parseInlineList(value) {
   return match[1].split(",").map((item) => item.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean)
 }
 
+function replaceRequired(text, pattern, replacement, label) {
+  const next = typeof pattern === "string"
+    ? text.replaceAll(pattern, replacement)
+    : text.replace(pattern, replacement)
+  if (next === text) {
+    fail(`story-researcher adaptation drift: expected ${label} to match`)
+  }
+  return next
+}
+
 function adaptBody(body, name, tools) {
   let adapted = body
     .replaceAll(".claude/skills/story-setup/references/agent-references/", ".agents/skills/story-setup/references/agent-references/")
@@ -120,27 +135,52 @@ function adaptBody(body, name, tools) {
     adapted = adapted.replace(new RegExp(`\\b${source}\\b`, "g"), targets.join("/"))
   }
 
-  if (!tools.includes("run_command")) {
-    adapted = adapted.replace(
-      "**确定项目根目录：** 执行 `git rev-parse --show-toplevel`，失败则用当前工作目录。以下所有路径均为项目根下的绝对路径。",
-      "**确定项目根目录：** 直接使用宿主交给你的当前工作区/项目根；不要执行 shell。以下所有路径均从该根目录解析。",
+  if (name === "story-researcher" && /WebSearch|websearch|webReader|工具优先级/.test(adapted)) {
+    adapted = replaceRequired(
+      adapted,
+      "**核心原则：CDP 优先，WebSearch 兜底。**",
+      "**核心原则：只在 CDP 可用时研究；否则交回父会话。**",
+      "core principle line",
     )
-  }
-
-  if (name === "story-researcher") {
-    adapted = adapted
-      .replace("WebSearch/webReader 作为兜底。", "CDP 不可用时返回结构化缺口，由父会话完成联网检索。")
-      .replace("**核心原则：CDP 优先，WebSearch 兜底。**", "**核心原则：只在 CDP 可用时研究；否则交回父会话。**")
-      .replace("CDP 能打开真实页面拿到完整正文；WebSearch 只返回摘要节选，信息量远不如全文。", "Antigravity custom subagent 只通过 `run_command` 使用 CDP；不假定存在额外联网工具。")
-      .replace("3. WebSearch / webReader → 兜底（CDP 不可用或页面打不开时）", "3. CDP 不可用或页面打不开 → 返回结构化 research gap，由父会话继续")
-      .replaceAll("直接降级到 WebSearch/webReader", "返回结构化 research gap，由父会话继续")
-      .replaceAll("降级到 WebSearch/webReader 兜底", "返回结构化 research gap，由父会话继续")
-      .replaceAll("降级到 WebSearch", "返回结构化 research gap，由父会话继续")
-      .replace(
-        /### 第四步：WebSearch\/webReader（兜底）[\s\S]*?(?=\n### 第五步：整理输出)/,
-        "### 第四步：CDP 不可用时交回父会话\n\n返回 `status: \"failed\"`，在 `gaps` 中说明 CDP 不可用或页面提取失败，并给出建议检索词与候选来源类型。不要自行声称已调用联网兜底，也不要编造内容。\n",
-      )
-      .replace("{google | bing | websearch}", "{google | bing}")
+    adapted = replaceRequired(
+      adapted,
+      "CDP 可打开实际页面提取正文，搜索摘要用于定位来源；",
+      "Antigravity custom subagent 只通过 `run_command` 使用 CDP；不假定存在额外联网工具。",
+      "CDP note line",
+    )
+    adapted = replaceRequired(
+      adapted,
+      "3. WebSearch / webReader → 兜底（CDP 不可用或页面打不开时）",
+      "3. CDP 不可用或页面打不开 → 返回结构化 research gap，由父会话继续",
+      "tool priority item 3",
+    )
+    adapted = replaceRequired(
+      adapted,
+      "直接改用 WebSearch/webReader",
+      "返回结构化 research gap，由父会话继续",
+      "step 1 fallback phrase",
+    )
+    adapted = replaceRequired(
+      adapted,
+      "降级到 WebSearch/webReader 兜底",
+      "返回结构化 research gap，由父会话继续",
+      "step 2 fallback phrase",
+    )
+    adapted = replaceRequired(
+      adapted,
+      /### 第三步：WebSearch\/webReader（兜底）[\s\S]*?(?=\n### 第四步：整理输出)/,
+      "### 第三步：CDP 不可用时交回父会话\n\n返回 `status: \"failed\"`，在 `gaps` 中说明 CDP 不可用或页面提取失败，并给出建议检索词与候选来源类型。不要自行声称已调用联网兜底，也不要编造内容。\n",
+      "step 3 WebSearch fallback section",
+    )
+    adapted = replaceRequired(
+      adapted,
+      '"search_engine": "google | bing | websearch"',
+      '"search_engine": "google | bing"',
+      "JSON search_engine enum",
+    )
+    if (/websearch|webreader/i.test(adapted)) {
+      fail("story-researcher adaptation drift: leftover WebSearch/webReader reference in adapted body")
+    }
   }
 
   const researchNote = name === "story-researcher"
@@ -148,7 +188,8 @@ function adaptBody(body, name, tools) {
     : ""
 
   return `${adapted.trimEnd()}\n\n---\n\nAntigravity adaptation notes:\n` +
-    `- Call this agent through \`invoke_subagent\` with \`TypeName: "${name}"\`.\n` +
+    `- Call this agent through \`invoke_subagent\` with \`TypeName: "${name}"\`, a concise \`Role\`, and \`Prompt\`; \`invoke_subagent\` runs asynchronously in the background, so deliver the final structured result or receipt back to the parent conversation via \`send_message\` (or final reply) when done.\n` +
+    "- In Antigravity CLI (`agy` / `oneharness`), frontmatter tools `view_file`, `write_to_file`, and `replace_file_content` alias to runtime tool declarations `read_file`, `write_file`, and `edit_file` (with file path argument `Path`). If `find_by_name` or `grep_search` is not exposed in CLI mode, read concrete file paths passed by the parent agent via `read_file` (`view_file`) or use `run_command` only when declared in frontmatter `tools`.\n" +
     "- If the Antigravity runtime does not expose custom subagents, fall back to solo/direct execution and report the fallback.\n" +
     "- Stay within this agent's role boundary; return adjacent work to the parent agent.\n" +
     "- Use only `.agents/skills/story-setup/references/agent-references/`; if it is missing, report an incomplete deployment instead of probing other CLI roots.\n" +
@@ -173,9 +214,10 @@ function renderAgent(sourceFile) {
   const sourceModel = String(data.model || "").toLowerCase()
   const model = sourceModel === "haiku" ? "flash" : "pro"
   const sourceSkills = parseInlineList(data.skills)
-  const description = name === "story-researcher"
-    ? String(data.description).replace("WebSearch/webReader 作为兜底", "CDP 不可用时返回缺口，由父会话联网检索")
-    : String(data.description)
+  const rawDescription = String(data.description)
+  const description = name === "story-researcher" && /WebSearch|webReader/i.test(rawDescription)
+    ? replaceRequired(rawDescription, "WebSearch/webReader 作为兜底", "CDP 不可用时返回缺口，由父会话联网检索", "description WebSearch fallback")
+    : rawDescription
 
   const frontmatter = [
     "---",

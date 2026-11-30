@@ -17,6 +17,7 @@ Read the selected skill's `SKILL.md` first, then load references as it directs.
 - Adversarial review: `story-review`
 - Import an existing story: `story-import`
 - Cover generation: `story-cover`
+- Publishing preparation (book title, synopsis, platform tags): `story-publish`
 - Ambiguous story intent: `story`
 - Project deployment/update: `story-setup`
 - Reuse an authenticated Chrome session: `browser-cdp`
@@ -29,20 +30,39 @@ Read the selected skill's `SKILL.md` first, then load references as it directs.
   other directory outside the workspace unless the user explicitly names that
   external destination.
 - Before writing prose, long-form projects require the matching
-  `大纲/细纲_第N章*.md`; short-form projects require `小节大纲.md`.
+  `大纲/细纲_第N章*.md` (or range outline `大纲/细纲_第A-B章*.md`); short-form
+  projects require `小节大纲.md`.
 - Treat `追踪/_tracking-state.json` as the structured source of truth. Do not
   hand-edit its derived Markdown views.
-- After prose is written, resolve every deterministic finding injected by the
-  oh-story Antigravity hooks before continuing to another chapter.
+- After prose is written, resolve every hard finding injected by the oh-story
+  Antigravity hooks (truncation, placeholders, meta-leak, consecutive
+  duplication) before continuing to another chapter, and review any style
+  `review_required` / `advisory` finding (fix or acknowledge with a brief
+  reason).
 - Prefer the seven deployed custom agents in `.agents/agents/` for specialist
-  work. Call `invoke_subagent` with the agent's `TypeName`; if the runtime cannot
-  start them, use the skill's documented solo/direct fallback instead of
-  failing the workflow.
+  work. Call `invoke_subagent` with `TypeName`, a concise `Role`, and `Prompt`
+  (include concrete file paths in `Prompt` so read-only subagents in `agy` CLI
+  can read them directly via `read_file`/`view_file` when `find_by_name` or
+  `grep_search` is unavailable). Because `invoke_subagent` runs asynchronously
+  in the background, end the turn to wait for the subagent's `send_message`
+  wakeup before running dependent commit or synthesis steps; if the runtime cannot start custom subagents, use the
+  skill's documented solo/direct fallback instead of failing the workflow.
+
+## Project layout
+
+- `拆文库/` — benchmark deconstruction outputs
+- `{书名}/正文/` — long-form chapter prose; `{书名}/正文.md` — short-form prose
+- `{书名}/设定/` — character, world, and genre settings
+- `{书名}/大纲/` — volume outlines and chapter/range outlines (`细纲_第N章*.md` / `细纲_第A-B章*.md`)
+- `{书名}/追踪/` — `_tracking-state.json` (source of truth) and derived views (`上下文.md`, records, snapshots, foreshadowing, timelines)
+- `{书名}/对标/` — project benchmark copies
 
 ## Working with the author
 
-- Use plain story terms (book, chapter, outline, setting) in the main reply.
-  Quote script, field, or status names when reporting an error.
+- Reply in the author's language (including subagent wait updates). Use plain
+  story terms (book, chapter, outline, setting) in normal replies and do not
+  expose script, field, or status names; include raw error text only when
+  reporting an actual failure.
 - Skill templates marked `<!-- author-report -->` are format references only:
   reply with the text inside, never the code fence.
 - When the author asks to remember, forget, or confirm a writing habit or
@@ -58,6 +78,7 @@ Read the selected skill's `SKILL.md` first, then load references as it directs.
 ## Context recovery
 
 At the start of a new conversation, and whenever context appears compacted or
-story state is uncertain, locate the active book and read `追踪/上下文.md` before
-continuing. The Antigravity external hook API has no PreCompact/PostCompact
-event, so this rule is the mandatory recovery path after compaction.
+story state is uncertain, locate the active book and read `追踪/上下文.md`
+(long-form) or `设定.md` + `小节大纲.md` (short-form) before continuing. The
+Antigravity external hook API has no PreCompact/PostCompact event, so this rule
+is the mandatory recovery path after compaction.
