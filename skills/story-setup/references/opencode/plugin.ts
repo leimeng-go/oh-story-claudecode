@@ -310,7 +310,7 @@ export default {
           notes.push(commitWarning)
         }
         if (notes.length) {
-          event.result = { ...event.result, content: appendNote(event.result, notes.join("\n\n")) }
+          event.result = { ...event.result, content: appendNote(event.result, notes.join("\n\n")) as typeof event.result.content }
         }
       } catch {
         // 兜底不能反过来卡流程：解析失败一律放行

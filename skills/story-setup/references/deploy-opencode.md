@@ -20,6 +20,7 @@
 | `skills/story-setup/references/opencode/AGENTS.md.tmpl` | `AGENTS.md` | user+managed | managed block merge | contains story skill routing sections |
 | `skills/story-setup/references/opencode/agents/` | `.opencode/agents/` | story-setup managed | replace | 7 agent files exist（replace 前按下方「保留已有模型配置」缓存现有 `model:`，避免覆盖用户已配模型） |
 | `skills/story-setup/references/opencode/plugin.ts` | `.opencode/plugins/story-hooks.ts` | story-setup managed | replace | TypeScript plugin file exists |
+| `skills/story-setup/references/opencode/tsconfig.json` | `.opencode/tsconfig.json` | story-setup managed | replace | tsconfig 存在；供编辑器解析插件类型，不影响运行时 |
 | `skills/story-setup/references/opencode/story_hook_core.js` | `.opencode/plugins/lib/story_hook_core.js` | story-setup managed | replace | Node syntax valid；与 Claude/Codex/ZCode/Antigravity 副本字节一致；被 story-hooks.ts import |
 | `skills/story-setup/references/opencode/commands/` | `.opencode/commands/` | story-setup managed | replace | 14 command files exist |
 | repository `skills/story-setup/references/agent-references/` | `skills/story-setup/references/agent-references/` | story-setup managed | replace | every reference resolves |
@@ -29,11 +30,16 @@
 
 1. **先缓存已有模型配置**：执行下方「配置 Agent 模型」的「保留已有模型配置」，再做第 2 步的 replace。先覆盖会丢失用户已配模型。
 2. 复制 `references/opencode/agents/` 到 `.opencode/agents/`。Agent 正文以 Claude Code Markdown 为真源，这里是仓库里预生成的产物，部署只做复制。
-3. 复制 `plugin.ts` 到 `.opencode/plugins/story-hooks.ts`，`story_hook_core.js` 到 `.opencode/plugins/lib/`，`commands/` 到 `.opencode/commands/`，`pre-commit.sh` 按清单行合并进 `.git/hooks/pre-commit`。
-4. 按 SKILL.md 先清理 `skills/story-setup/references/agent-references/` 内源端已退役的旧文件（`status: safe` 时），再复制当前 agent references。OpenCode 只使用当前规范前缀 `skills/`，不在运行时遍历历史备选路径。
-5. 将 `references/opencode/AGENTS.md.tmpl` 按 SKILL.md「项目指令合并」写入根 `AGENTS.md`（`--host opencode`）。
-6. 执行「配置 Agent 模型」其余步骤。
-7. `.story-deployed` 的 `references_dir` 写 `skills/story-setup/references/agent-references`（多端时与其他端逗号拼接）。
+3. 复制 `plugin.ts` 到 `.opencode/plugins/story-hooks.ts`，`story_hook_core.js` 到 `.opencode/plugins/lib/`，`commands/` 到 `.opencode/commands/`，`tsconfig.json` 到 `.opencode/tsconfig.json`，`pre-commit.sh` 按清单行合并进 `.git/hooks/pre-commit`。
+4. **配置编辑器类型环境（仅影响编辑器红线，不影响插件运行）**：插件运行时由 OpenCode 内置 bun 加载，`@opencode/plugin` 是二进制内置虚拟模块；但 VSCode / TS 语言服务需要本地类型声明，否则 `import type { Plugin } from "@opencode/plugin"`、`node:fs` 等会爆红。
+   - 取运行版本：`opencode --version`（形如 `v2.4.6`，去掉 `v`）。
+   - 在 `.opencode/` 目录执行（包管理器随本机，优先 npm）：`npm install --save-dev @opencode/plugin@<版本> @types/node typescript`（`<版本>` 与 OpenCode 主版本对齐；无网络时跳过并在报告里给手动命令，不阻断部署）。
+   - 注意 1.x 旧包名为 `@opencode-ai/plugin`，2.x 已改名 `@opencode/plugin`；若 `.opencode/package.json` 仍列旧包，先 `npm uninstall @opencode-ai/plugin` 再装新包。
+   - `.opencode/node_modules`、`package*.json`、`*lock*` 本就在 `.opencode/.gitignore` 内，无需提交；`tsconfig.json` 可随仓库提交。
+5. 按 SKILL.md 先清理 `skills/story-setup/references/agent-references/` 内源端已退役的旧文件（`status: safe` 时），再复制当前 agent references。OpenCode 只使用当前规范前缀 `skills/`，不在运行时遍历历史备选路径。
+6. 将 `references/opencode/AGENTS.md.tmpl` 按 SKILL.md「项目指令合并」写入根 `AGENTS.md`（`--host opencode`）。
+7. 执行「配置 Agent 模型」其余步骤。
+8. `.story-deployed` 的 `references_dir` 写 `skills/story-setup/references/agent-references`（多端时与其他端逗号拼接）。
 
 ## 配置 Agent 模型
 
@@ -57,6 +63,7 @@
 
 - 检查 `.opencode/agents/` 下的 7 个 agent 定义文件是否存在，且 frontmatter 包含 `mode: subagent` 和 `permissions` 规则列表
 - 检查 `.opencode/plugins/story-hooks.ts` 是否存在
+- 检查 `.opencode/tsconfig.json` 是否存在；`.opencode/node_modules/@opencode/plugin` 与 `@types/node` 已安装时，在 `.opencode/` 跑 `npx tsc --noEmit` 应零错误（typescript 未装或无网络时跳过，不阻断；`@opencode/plugin` 版本应与 `opencode --version` 主版本对齐，旧包 `@opencode-ai/plugin` 不应残留）
 - 检查 `.opencode/plugins/lib/story_hook_core.js` 存在且 `node --check` 通过（story-hooks.ts import 之，与 Claude/Codex/ZCode/Antigravity 副本字节一致的共享写正文守卫核；置于 `lib/` 子目录以避开 OpenCode 对 `.opencode/plugins/*.js` 的插件自动发现，`lib/` 里不得放 `index.*` / `server.*`）
 - 检查 `.opencode/commands/` 下的 14 个 command 文件是否存在
 - 按源目录相对路径核对 `skills/story-setup/references/agent-references/`，含子目录
@@ -68,6 +75,7 @@
 ## 安装报告必须提示
 
 - 部署后新开 OpenCode 会话，让 agents、commands 与插件生效。
+- 装了编辑器类型环境时提示：VSCode 里执行一次「TypeScript: Restart TS Server」（或重开窗口），`story-hooks.ts` 的 import 红线即消失；无网络没装上时给出手动命令 `cd .opencode && npm install --save-dev @opencode/plugin@$(opencode --version | tr -d v) @types/node typescript`。
 - 执行了「配置 Agent 模型」时，在「部署明细」里输出模型配置摘要（角色名在前，内部名放括号里）：
   ```
   Agent 模型配置：
