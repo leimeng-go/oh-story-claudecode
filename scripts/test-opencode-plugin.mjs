@@ -28,7 +28,7 @@ childProcess.spawnSync = (command, args, options) => {
 };
 syncBuiltinESMExports();
 
-// plugin.ts imports "./lib/story_hook_core.js"（与 ZCode 共享的 prose-guard 核，部署到
+// plugin.ts imports "./lib/story_hook_core.js"（prose-guard 核，部署到
 // .opencode/plugins/lib/）。仓库源码里核是平铺的，只有部署布局才有 lib/ 子目录；在 tmp 里
 // 复刻部署布局，import 才能解析到核。
 const deployDir = path.join(tmp, "plugins");

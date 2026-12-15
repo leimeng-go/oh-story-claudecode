@@ -6,23 +6,23 @@ Oh Story splits long-form writing into three layers: the file system as memory, 
 
 ## Agent System
 
-Writing skills call seven specialist agents as needed, falling back to the current session when your coding agent has not registered them. The models below are Claude Code defaults; other coding agents use their adapter settings:
+Writing skills call seven specialist OpenCode subagents as needed, falling back to the current session when they are not registered:
 
-| Agent | Model | Role |
-|:------|:------|:-----|
-| **story-architect** | Opus | Story architecture — genre positioning, outline structure, hook/twist design, emotion arcs |
-| **character-designer** | Sonnet | Character design — profiles, voice, motivation chains, dialogue writing |
-| **narrative-writer** | Opus | Narrative writer — prose writing, de-AI-ify, format compliance |
-| **consistency-checker** | Haiku | Consistency check — fact conflict scanning, foreshadowing tracking, S1-S4 grading reports |
-| **story-researcher** | Sonnet | Research — CDP search + full-text extraction, multi-source cross-verification, structured reference files |
-| **story-explorer** | Haiku | Story query — read-only character/foreshadowing/setting/progress lookup, quick context loading |
-| **chapter-extractor** | Haiku | Chapter extraction and legacy-asset cleanup — chapter facts, per-chapter plot points, and cross-chapter plot arcs |
+| Agent | Suggested model tier | Role |
+|:------|:---------------------|:-----|
+| **story-architect** | strong reasoning model | Story architecture — genre positioning, outline structure, hook/twist design, emotion arcs |
+| **character-designer** | strong general model | Character design — profiles, voice, motivation chains, dialogue writing |
+| **narrative-writer** | strong reasoning model | Narrative writer — prose writing, de-AI-ify, format compliance |
+| **consistency-checker** | fast model | Consistency check — fact conflict scanning, foreshadowing tracking, S1-S4 grading reports |
+| **story-researcher** | strong general model | Research — CDP search + full-text extraction, multi-source cross-verification, structured reference files |
+| **story-explorer** | fast model | Story query — read-only character/foreshadowing/setting/progress lookup, quick context loading |
+| **chapter-extractor** | fast model | Chapter extraction and legacy-asset cleanup — chapter facts, per-chapter plot points, and cross-chapter plot arcs |
 
 Agents read relevant character, dialogue and twist references as needed. Unread files do not enter the context.
 
 ## Automation Hooks
 
-`/story-setup` deploys a unified Node.js 18+ hook runtime for Claude Code (`run-story-hook.sh` + `story_hook_cli.js` + `story_hook_core.js`, shared across Codex, OpenCode, ZCode, and Antigravity), covering 8 events:
+`/story-setup` deploys a unified Node.js 18+ hook runtime for OpenCode (the plugin `plugin.ts` loads the shared `story_hook_core.js` core), covering 8 events:
 
 | Event | Trigger | Function |
 |:------|:--------|:---------|

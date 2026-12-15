@@ -42,7 +42,7 @@ Oh Story covers the full web-fiction workflow for both serials and short stories
 
 - **Files as memory** — settings, outlines, chapters, and continuity tracking live in separate directories, with `追踪/_tracking-state.json` as the single source of truth that generates the continuity card, foreshadowing ledger, character snapshots, and author-truth / reader-known timelines; after context compaction or a new session, writing picks right back up from disk.
 - **7 specialist roles and read/write gates** — dedicated subagents handle outlining, drafting, continuity checks, character design, research, manuscript search, and chapter extraction; long-form gates hard-block drafting when a chapter outline or tracking state is missing/corrupt while flagging uncommitted prior chapters as soft pre-write advisories, and post-write checks catch cut-off endings, leaked outline jargon, and stock AI phrasing (references load on demand; see [Architecture & project layout](docs/architecture_EN.md) and [Knowledge base](docs/knowledge-base_EN.md)).
-- **Built for 7 coding agents** — Claude Code · Codex CLI · Google Antigravity · OpenCode · ZCode · OpenClaw · Reasonix; `/story-setup` deploys native subagents and hooks where supported, while any file-capable Web AI or agent environment can run the skills directly.
+- **Built for OpenCode 2.x** — subagents, slash commands, and hooks are deployed to `.opencode/` by `/story-setup`, reusing OpenCode's own model.
 - **Built for major Chinese fiction platforms** — Qidian (起点中文网), Fanqie (番茄小说), Jinjiang (晋江文学城), Qimao (七猫小说), and Ciweimao (刺猬猫) for serials; Zhihu Yanyan (知乎盐言故事), Fanqie Short-form, Qimao Short-form, Heiyan, and Dianzhong for short stories.
 
 > **Trope = reliable emotional payoff**
@@ -51,21 +51,11 @@ Start by **scanning charts** for trending premises, character archetypes, and op
 
 ## Installation
 
-```bash
-npx skills add zenstory-ai/oh-story-claudecode -y -g
-```
+Clone or download this repository locally and make its `skills/` directory discoverable inside OpenCode. The pack supports **OpenCode 2.x only** (npm package `@opencode/cli`; the 1.x-era `opencode-ai` package is not supported).
 
-`-g` installs globally across directories; omit `-g` to install into the current directory only. **To update, run the same command again.**
+Then run `/story-setup` in your writing project root to deploy OpenCode slash commands, subagents, hooks, and references (existing config is merged safely), **then start a fresh session**.
 
-You can also ask your coding agent directly (works in any tool that imports GitHub repos or skills, such as WorkBuddy; see this [community walkthrough](https://zhuanlan.zhihu.com/p/2087452622655592204) in Chinese):
-
-```
-Install this skill https://github.com/zenstory-ai/oh-story-claudecode
-```
-
-Once installed, run `/story-setup` in your writing project root (`$story-setup` in Codex) to deploy the hooks, subagents, and references supported by your tool, **then start a fresh session**. You can also find the skills on [ClawHub](https://clawhub.ai/); published packages are listed in the [ClawHub inventory](.clawhub/publish.json).
-
-> Per-agent deployment details, known limits, and install troubleshooting (Windows `ENOENT`, Antigravity `agy -p`, leftover directories) are in **[Agent deployment and troubleshooting](docs/hosts_EN.md)**. Release history is in [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/zenstory-ai/oh-story-claudecode/releases); existing projects can follow the [upgrade guide](skills/story-setup/UPGRADING.md) (Chinese).
+> Release history is in [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/zenstory-ai/oh-story-claudecode/releases); existing projects can follow the [upgrade guide](skills/story-setup/UPGRADING.md) (Chinese).
 
 ## See what it produces
 
@@ -186,7 +176,7 @@ Running the exact same scan on the corresponding scene in chapter 21 returns **z
 
 ### Local workbench and cover generation
 
-Run `/story dashboard` (`$story dashboard` in Codex) to open the local web workbench for browsing deconstruction libraries and book directories, complete with search, Markdown preview, conflict-safe editing, and light/dark themes. It binds only to `127.0.0.1` and never uploads your manuscript.
+Run `/story dashboard` to open the local web workbench for browsing deconstruction libraries and book directories, complete with search, Markdown preview, conflict-safe editing, and light/dark themes. It binds only to `127.0.0.1` and never uploads your manuscript.
 
 | Workbench | Cover from `/story-cover` |
 |---|---|
@@ -268,8 +258,8 @@ flowchart LR
 
 | Skill | Trigger | Description |
 |:------|:--------|:------------|
-| `story-setup` | `/story-setup` `$story-setup` | Environment setup — configures Claude/Antigravity/OpenCode/Codex/ZCode/OpenClaw/Reasonix or generic projects (merges safely with existing config) |
-| `story` | `/story` `$story` `/story dashboard` | Toolbox router — dispatches plain-language requests, manages writing preferences, and opens the local workbench |
+| `story-setup` | `/story-setup` | OpenCode environment setup (merges safely with existing config) |
+| `story` | `/story` `/story dashboard` | Toolbox router — dispatches plain-language requests, manages writing preferences, and opens the local workbench |
 | `story-long-write` | `/story-long-write` | Long-form writing — outlining, character design, chapter drafting, and author-preference management |
 | `story-short-write` | `/story-short-write` | Short-form writing — emotional arcs, twist design, polished drafting, and author-preference management |
 | `story-deslop` | `/story-deslop` | De-AI editing — lints stock AI patterns and rewrites passages in context |
@@ -285,7 +275,7 @@ flowchart LR
 | `story-import` | `/story-import` | Manuscript import — reverse-parses existing chapters into a continuable project directory |
 | `story-review` | `/story-review` | Multi-angle review — full / lean / solo modes with Fanqie, Qidian, and Zhihu rubrics |
 | `story-publish` | `/story-publish` | Launch prep — turns settings and outlines into platform submission copy (title, synopsis, tags; Fanqie supported) |
-| `story-cover` | `/story-cover` | Cover generation — builds cover prompts or generates images via GPT-Image-2 (Codex quota / API) |
+| `story-cover` | `/story-cover` | Cover generation — generates images via the GPT-Image API family, or outputs cover prompts only (requires GPT_IMAGE_API_KEY / OPENAI_API_KEY) |
 | `browser-cdp` | `/browser-cdp` | Browser automation — scrapes chart data over CDP while reusing your logged-in browser session |
 
 > Local checks separate hard defects from style: deterministic failures (degeneration/truncation, unclosed HTML comments, and mechanical punctuation issues) hard-block, while stylistic rules in `story-deslop` surface as `review_required` (rewrite or pass with an explicit `--ack` rationale in long-form) and `advisory` notes; external detectors like Zhuque are only a rough self-check.
@@ -313,13 +303,9 @@ The project stores author-truth, reader-known facts, and per-character state sep
 
 `/story-deslop` runs local lint scripts to catch stock AI phrasing, em-dash overuse, and repetition before rewriting abstract commentary back into concrete dialogue, decisions, and scene reactions. Its goal is natural readability for human readers—external detectors like Zhuque are only a rough reference; see the [revision guide](https://zenstory.ai/oh-story/revise-ai-prose) and [in-repo lint details](docs/how-to-remove-ai-flavor-from-web-fiction.md) (Chinese).
 
-### On Windows, installation prints `ENOENT ... mkdir` yet ends with `Done`. Did it work?
+### What should I do after upgrading?
 
-Some skills were only partially unpacked. Re-run the exact same install command to repair the missing files; if any reference bundle is still incomplete, `/story-setup` will flag it explicitly. Codex users on Windows should also enable `core.symlinks=true` in Git.
-
-### What should I do after upgrading or switching coding agents?
-
-Re-run the install command and start a fresh session. If the update changes project subagents, hooks, or reference bundles—or if you switch to another coding agent—run `/story-setup` once in your project root and open a new session; version-specific notes are in the [upgrade guide](skills/story-setup/UPGRADING.md) (Chinese).
+Update your local copy and start a fresh session. If the update changes project subagents, hooks, or reference bundles, run `/story-setup` once in your project root and open a new session; version-specific notes are in the [upgrade guide](skills/story-setup/UPGRADING.md) (Chinese).
 
 ## Acknowledgments
 

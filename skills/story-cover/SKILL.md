@@ -1,8 +1,7 @@
 ---
 name: story-cover
 version: 1.0.0
-description: "小说封面生成与提示词设计。根据书名、作者名和题材构建封面提示词；用户只要提示词时不生图，要求封面图时调用 GPT-Image-2，Codex CLI 优先使用内置 ImageGen。触发方式：/story-cover、/封面、「帮我做个封面」「生成封面图」「封面提示词」「封面设计」。"
-metadata: {"openclaw":{"requires":{"env":["GPT_IMAGE_API_KEY"],"bins":["curl","jq","base64"]},"primaryEnv":"GPT_IMAGE_API_KEY","source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
+description: "小说封面生成与提示词设计。根据书名、作者名和题材构建封面提示词；用户只要提示词时不生图，要求封面图时调用 GPT-Image 系列模型（API 生图，需要 GPT_IMAGE_API_KEY 或 OPENAI_API_KEY）。触发方式：/story-cover、/封面、「帮我做个封面」「生成封面图」「封面提示词」「封面设计」。"
 ---
 # story-cover：小说封面生成
 
@@ -14,8 +13,7 @@ metadata: {"openclaw":{"requires":{"env":["GPT_IMAGE_API_KEY"],"bins":["curl","j
 
 ## 生成通路
 
-- **内置生图（优先）**：当前会话可调 Codex `$imagegen` / `image_gen` 或 Antigravity `generate_image` / `image-generator` 时，直接调用生成并保存，无需 `OPENAI_API_KEY` 或 `GPT_IMAGE_API_KEY`，不跑 `curl`。
-- **API 回退**：仅在无内置工具或用户指定 API 时使用，需 `GPT_IMAGE_API_KEY`；变量和命令见 [references/api-fallback.md](references/api-fallback.md)，走该通路再读。工具缺失不等于订阅不支持生图；内置失败先报错，不会不经提示切到收费 API。
+- **API 生图**：调用 GPT-Image 系列模型，需 `GPT_IMAGE_API_KEY` 或 `OPENAI_API_KEY`；变量和命令见 [references/api-fallback.md](references/api-fallback.md)，生图前先读。工具缺失或 API 报错时不静默降级，把原因用白话告诉作者。
 
 ## 生成流程
 
@@ -75,15 +73,7 @@ Professional book cover, high detail digital painting, portrait [平台比例：
 
 先从「构图变体」里挑 2-3 种适合本题材的构图，每种用一句话描述画面（构图、主色、书名字体），连同 Step 2 定的题材一起给作者挑。作者选定后只生成那一张；作者说「都出」时每个方案单独生成一次。
 
-#### 内置生图（Codex / Antigravity，优先）
-
-1. 用 Step 3 的完整提示词调用 `image_gen`（Codex）或 `generate_image` / `image-generator`（Antigravity）。比例和安全区写进提示词，不传 `GPT_IMAGE_MODEL`、`GPT_IMAGE_SIZE`、`response_format` 等 API 参数。
-2. 有 `REF_IMAGE` 时，本地文件先载入会话（或传给 `image-generator`）；URL 先下载再载入。说明是编辑目标还是风格参考，并列出须保持的内容。
-3. 先创建 `BOOK_DIR/封面/`，把生成的图片复制为 `封面_vN.png`（`N` 自增不覆盖旧版）；保留 `$CODEX_HOME/generated_images/` 等原文件，并存同名 `.prompt.txt`（有参考图再存 `.ref.txt`）。确认可读后把原图绝对路径交给 Step 5。
-
-#### API 回退
-
-读 [references/api-fallback.md](references/api-fallback.md)，按其中的环境变量和命令生成；没有参考图走文生图，有参考图走图生图。生成后把原图绝对路径交给 Step 5。
+读 [references/api-fallback.md](references/api-fallback.md)，用 Step 3 的完整提示词按其中的环境变量和命令生成；没有参考图走文生图，有参考图走图生图。生成后先创建 `BOOK_DIR/封面/`，把图片保存为 `封面_vN.png`（`N` 自增不覆盖旧版），并存同名 `.prompt.txt`（有参考图再存 `.ref.txt`）。确认可读后把原图绝对路径交给 Step 5。
 
 ### Step 5：导出平台上传尺寸（平台有固定像素时）
 

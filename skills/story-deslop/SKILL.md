@@ -2,7 +2,6 @@
 name: story-deslop
 version: 1.0.0
 description: "网文去AI味。从表达、叙事用笔、故事因果三层诊断并修复文本，保留作者文风与已定剧情。触发方式：/story-deslop、/去AI味、「去AI味」「这篇太AI了」「网文去AI味」。"
-metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
 ---
 # story-deslop：网文去AI味
 
@@ -55,9 +54,9 @@ node scripts/check-ai-patterns.js --check --fail-on=review_required --mode=auto 
 
 ### Phase 3：按授权改稿
 
-> 宿主与版本：只查当前宿主的 `narrative-writer`：Claude `.claude/agents/{agent}.md`（`subagent_type`）、OpenCode `.opencode/agents/{agent}.md`（`subagent` 的 `agent`）、Codex `.codex/agents/{agent}.toml`（`agent_type`）、Antigravity `.agents/agents/agent-name/agent.md`（`invoke_subagent` + `TypeName`）、ZCode 插件注册角色（`Agent` 按当前 schema）。先读项目根 `.story-deployed` 的 `agents_version`：与 `agents_version: 47` 不一致时照常检查并 spawn，用一句白话提示更新（小于 47 提示跑 `/story-setup` 后新开会话，大于 47 提示先更新插件/仓库、勿旧版降级覆盖）。仅当前宿主角色缺失或不可调用时降级直接改，白话告诉作者「这次由我直接改」，不加技术备注行。
+> 宿主与版本：只查 OpenCode 的 `narrative-writer`：`.opencode/agents/{agent}.md`（`subagent` 派发）。先读项目根 `.story-deployed` 的 `agents_version`：与 `agents_version: 47` 不一致时照常检查并 spawn，用一句白话提示「运行 /story-setup 后新开会话」。角色缺失或不可调用时降级直接改，白话告诉作者「这次由我直接改」，不加技术备注行。
 
-改文件前先备份原文到书内 `.story/work/去味原稿/{YYYYMMDD}_{原文件名}`，供 Phase 4 对照与作者撤回。已在 `narrative-writer` 内或宿主无可用角色时直接改；否则派当前宿主 `narrative-writer` 执行（方法由写手按自身读取表加载，不抄规则正文）：
+改文件前先备份原文到书内 `.story/work/去味原稿/{YYYYMMDD}_{原文件名}`，供 Phase 4 对照与作者撤回。已在 `narrative-writer` 内或无可用角色时直接改；否则派 `narrative-writer` subagent 执行（方法由写手按自身读取表加载，不抄规则正文）：
 
 ```text
 项目目录：{绝对路径}

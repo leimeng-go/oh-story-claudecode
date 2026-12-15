@@ -1,6 +1,6 @@
 # Claude Code skills that are not for coding: a fiction-writing skill pack as the worked example
 
-Agent skills can organize non-coding work. Oh Story (`zenstory-ai/oh-story-claudecode`) is an MIT-licensed set of 14 skills that turns Claude Code, Codex CLI, OpenCode, Google Antigravity, OpenClaw, ZCode and Reasonix into a full workflow for writing serialized fiction: scan bestseller charts, deconstruct top-ranked books, draft chapters with file-based continuity tracking, strip AI-flavored prose, prepare platform book-entry details, generate covers. No code is written by the user; the agent reads and writes Markdown files in a book project.
+Agent skills can organize non-coding work. Oh Story (`zenstory-ai/oh-story-claudecode`) is an MIT-licensed set of 14 skills that turns OpenCode 2.x into a full workflow for writing serialized fiction: scan bestseller charts, deconstruct top-ranked books, draft chapters with file-based continuity tracking, strip AI-flavored prose, prepare platform book-entry details, generate covers. No code is written by the user; the agent reads and writes Markdown files in a book project.
 
 ## What a skill is, in one paragraph
 
@@ -12,7 +12,7 @@ The 14 skills in Oh Story, grouped by writing task:
 
 | Task | Skill | What it does |
 |---|---|---|
-| Set up | `story-setup` | Deploys files for your coding agent; specialist agents and hooks depend on what that tool supports |
+| Set up | `story-setup` | Deploys OpenCode files (`.opencode/` agents, commands, plugin) and project references; merges safely with existing config |
 | Route | `story` | Routes natural-language requests and preference management to the relevant writing skill; starts the local dashboard |
 | Research | `story-long-scan`, `story-short-scan` | Scan 起点/番茄/晋江/七猫/刺猬猫 and short-fiction charts for repeated patterns, not single rankings |
 | Deconstruct | `story-long-analyze`, `story-short-analyze` | Long-form Stages 0–6 cover chapter indexing, golden opening, block extraction, rhythm, settings, report and style; short-form Stages 2–6 produce its own analysis assets |
@@ -29,22 +29,18 @@ The parts that make it more than a prompt collection:
 - **Deterministic checks.** `story-deslop` uses `node scripts/check-ai-patterns.js` to locate patterns in local files, alongside contextual review; `story-long-write` refuses to write a chapter whose brief lacks a word target instead of guessing.
 - **Blocking reference gates.** A chapter is written only after the agent has read the brief, the volume outline and the current tracking state and written down this round's constraints (word range, must-happen, must-not-happen, time anchors).
 - **Layered state on disk.** Settings, outlines, prose and tracking live in separate directories. The tracking state card is a fixed 7-section file with a 12 KiB soft warning target (64 KiB hard safety cap), with older records queried as needed instead of loading the full history.
-- **Per-runtime deployers.** One `/story-setup` writes the right files for whichever agent you use (`.claude/`, `.codex/`, `.opencode/`, `.agents/` and so on).
-- **Cross-runtime packaging.** The repo ships `marketplace.json`, `.claude-plugin`, `.zcode-plugin`, and `reasonix-plugin.json` so one skill pack works across seven coding agents.
+- **A dedicated deployer.** `/story-setup` writes the OpenCode files into `.opencode/` and syncs the project reference bundle.
+- **Self-contained distribution.** The repo is the skill pack itself; drop it where OpenCode can discover `skills/` and run `/story-setup` in the book project.
 
 ## How a writer uses it
 
-```bash
-npx skills add zenstory-ai/oh-story-claudecode -y -g
-```
-
-Then, inside the agent, in an empty folder for the book:
+Put the repository where OpenCode can discover its `skills/` (clone or download locally). Then, inside OpenCode, in an empty folder for the book:
 
 ```text
 /story-setup
 ```
 
-Open a new session and say what you want in plain language. "帮我开书" (help me plan a book) starts settings and outline work; prose is written when requested. "把我的书导进来" imports an existing manuscript. "这篇太 AI 了" runs the de-AI pass. "沈栀现在什么状态" asks a sub-agent to report a character's current state from the tracking files. No terminal commands beyond the two above.
+Open a new OpenCode session and say what you want in plain language. "帮我开书" (help me plan a book) starts settings and outline work; prose is written when requested. "把我的书导进来" imports an existing manuscript. "这篇太 AI 了" runs the de-AI pass. "沈栀现在什么状态" asks a sub-agent to report a character's current state from the tracking files. No terminal commands beyond the two above.
 
 The pack is built for Chinese web fiction (起点, 番茄, 晋江, 七猫, 知乎盐言), and the skills, references and file names are in Chinese. The mechanism is language-independent.
 
@@ -57,6 +53,6 @@ Fiction uses the same machinery for a different kind of state. That state is lar
 - Repository: https://github.com/zenstory-ai/oh-story-claudecode (formerly `worldwonderer/oh-story-claudecode`; old links redirect)
 - English README: [README_EN.md](../README_EN.md)
 - Site guide for first-time users: https://zenstory.ai/oh-story/agent-skills-for-writers
-- Install to first chapter in Claude Code or Codex, step by step: https://zenstory.ai/oh-story/claude-code-novel-writing
+- Install to first chapter in OpenCode, step by step: https://zenstory.ai/oh-story/claude-code-novel-writing
 - Sibling packs by the same org: short drama (`drama-skills`), novel to game (`novel-to-game`), video recap (`video-recap-skills`), DeepSeek Harness plugin (`oh-story-dsh`)
 - Continuity mechanism in detail: [keep-ai-novel-consistent-over-100-chapters.md](keep-ai-novel-consistent-over-100-chapters.md)

@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'skills/story-deslop/scripts'
-HOOK = ROOT / 'skills/story-setup/references/templates/hooks/story_hook_core.js'
+HOOK = ROOT / 'skills/story-setup/references/opencode/story_hook_core.js'
 APPROVED = '不是退让，而是给彼此留条路。'
 NOT_IS_PAD = '这不是巧合，而是早有预谋。这不是失误，而是故意试探。'
 BLOCKING_NOT_IS = APPROVED + NOT_IS_PAD

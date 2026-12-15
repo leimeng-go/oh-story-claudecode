@@ -73,7 +73,7 @@
 
 ## 用 Oh Story 怎么做
 
-装好本仓库的 skill 后（对应 [story-long-write](../skills/story-long-write/SKILL.md)）：在 Claude Code 里说：“用 /story-long-write 只做长篇大纲：先定核心卖点、全书目标与终局选择，再倒推分卷高潮和阶段节点；具体场景只细化当前写作窗口，不写正文”（Codex 里写作 `$story-long-write`）。
+装好本仓库的 skill 后（对应 [story-long-write](../skills/story-long-write/SKILL.md)）：在 OpenCode 里说：“用 /story-long-write 只做长篇大纲：先定核心卖点、全书目标与终局选择，再倒推分卷高潮和阶段节点；具体场景只细化当前写作窗口，不写正文”。
 
 ## 常见问题
 

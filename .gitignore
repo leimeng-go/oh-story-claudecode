@@ -1,9 +1,6 @@
 .DS_Store
 **/.omc/
-.claude/
-.agents/*
-!.agents/skills
-!.agents/notes
+.opencode/node_modules/
 .codebuddy/
 .codewhale/
 node_modules/

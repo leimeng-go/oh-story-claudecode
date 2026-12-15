@@ -1,6 +1,6 @@
 # How to keep an AI writing agent from breaking character over 100+ chapters
 
-Keep story state in files, load only the slice each chapter needs, and commit changes through the tracking tools. Oh Story (`zenstory-ai/oh-story-claudecode`, MIT, 14 skills for Claude Code, Codex CLI, OpenCode, and other coding agents) uses structured tracking files to cut down character drift, dropped setups, and characters knowing things too early.
+Keep story state in files, load only the slice each chapter needs, and commit changes through the tracking tools. Oh Story (`zenstory-ai/oh-story-claudecode`, MIT, 14 skills for OpenCode 2.x) uses structured tracking files to cut down character drift, dropped setups, and characters knowing things too early.
 
 中文版：[AI 写长篇小说怎么不崩人设](ai-long-novel-character-consistency.md)
 
@@ -58,7 +58,7 @@ Run `/story-setup`, then `/story-import` to rebuild the existing manuscript into
 
 ## Related
 
-- Install: `npx skills add zenstory-ai/oh-story-claudecode -y -g`, then `/story-setup` inside the agent.
+- Install: clone or download this repo where OpenCode can discover its `skills/`, then run `/story-setup` in the book project.
 - Site guide with a worked three-chapter example: https://zenstory.ai/oh-story/long-novel-continuity
 - Chapter outline template (what each chapter must change, and what stays hidden): https://zenstory.ai/oh-story/chapter-outline-template
 - Implementation notes: `skills/story-long-write/references/tracking-protocol.md`

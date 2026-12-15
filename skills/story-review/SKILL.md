@@ -2,11 +2,10 @@
 name: story-review
 version: 1.1.1
 description: "多视角对抗式审查。full/lean 模式在已部署 reviewer agents 时并行 spawn；缺失/异常 agents 或 spawn 失败时自动降级 solo，参考文件不可读时使用内置 rubric fallback。触发方式：/story-review、/审查、「审查一下」「帮我审一下」。"
-metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
 ---
 # story-review：多视角对抗式审查
 
-> 版本：先读项目根 `.story-deployed` 的 `agents_version`。与本版 `agents_version: 47` 不一致时（缺失/非整数/小于或大于 47）**照常按当前宿主角色来源检查并 spawn**，只在「这次怎么审的」用一句白话提示更新（小于 47 提示跑 `/story-setup` 后新开会话，ZCode 先更新插件；大于 47 额外提示先更新 oh-story-claudecode，勿旧版降级覆盖）。版本提示不触发降级。
+> 版本：先读项目根 `.story-deployed` 的 `agents_version`。与本版 `agents_version: 47` 不一致时（缺失/非整数）**照常检查并 spawn**，只在「这次怎么审的」用一句白话提示「运行 /story-setup 后新开会话」。版本提示不触发降级。
 
 **执行铁律：审查只管挑毛病，不为原稿背书；确定性预检通过不代替内容与文笔审查。**
 
@@ -15,17 +14,13 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 ## Phase 0：预检与降级（必须先执行）
 
 1. **定请求模式**：`full`（默认，4 个 Agent：`story-architect`、`character-designer`、`narrative-writer`、`consistency-checker`）、`lean`（`story-architect` + `consistency-checker`）、`solo`（当前会话直审）。已在子代理内执行时禁止递归 spawn，直接降级 `solo`。
-2. **查当前宿主角色与工具**（仅查当前宿主来源，不跨端扫描，不因其他端文件或部署标记降级）：
+2. **查 OpenCode subagent 角色**：
 
 | 宿主 | 角色来源与合法判定 | 派发工具 |
 |---|---|---|
-| Claude Code | `.claude/agents/{agent}.md`，frontmatter `name:` 匹配目标 | `subagent_type` |
-| OpenCode | `.opencode/agents/{agent}.md`，frontmatter 含 `mode: subagent` 与复数 `permissions:` 规则列表（单数 `permission:` 视为待重部署） | `subagent`（`agent`） |
-| Codex | `.codex/agents/{agent}.toml`，可解析 TOML 且含 `name`、`description`、`developer_instructions` | `agent_type` |
-| Antigravity | `.agents/agents/agent-name/agent.md`，frontmatter 含匹配 `name`、`mainAgent: false`、`subagent: true`、非空 `tools` | `invoke_subagent`（`TypeName`） |
-| ZCode | 已启用插件注册的同名角色（不要求 `.zcode/agents/`）；定义不可直读时以运行时注册为准 | `Agent`（按当前 schema） |
+| OpenCode | `.opencode/agents/{agent}.md`，frontmatter `name:` 匹配目标，含 `mode: subagent` 与复数 `permissions:` 规则列表（单数 `permission:` 视为待重部署） | `subagent`（`agent`） |
 
-3. **降级规则**：任一必需角色缺失/损坏、当前宿主派发工具不可用，或运行时任一 spawn 失败，立刻停止继续派发并改用 `solo` 重审（不拿部分结果当 full/lean 结论）。实际方式与降级原因只在报告开头「这次怎么审的」用白话说清，不加技术备注行。
+3. **降级规则**：任一必需角色缺失/损坏、subagent 派发工具不可用，或运行时任一 spawn 失败，立刻停止继续派发并改用 `solo` 重审（不拿部分结果当 full/lean 结论）。实际方式与降级原因只在报告开头「这次怎么审的」用白话说清，不加技术备注行。
 
 ## 审查基准与参考资料规则
 
@@ -35,7 +30,7 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 
 ### 参考资料解析顺序
 
-依次取第一个命中层（不手工复制 `references/`）：`{项目根}/{.claude,.opencode,.codex,.zcode}/skills/{规范路径}` → `{项目根}/skills/{规范路径}`（OpenClaw/Reasonix/generic）→ `{项目根}/.agents/skills/{规范路径}`（Antigravity）→ 当前加载本 skill 的目录或全局同名目录。
+依次取第一个命中层（不手工复制 `references/`）：`{项目根}/.opencode/skills/{规范路径}` → `{项目根}/skills/{规范路径}` → 当前加载本 skill 的目录。
 
 规范路径（禁裸文件名、禁跨 skill 读他处 references）：
 

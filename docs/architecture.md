@@ -7,23 +7,23 @@ Oh Story 把长篇写作拆成「文件系统当记忆 + 专业 Agent 分工 + �
 
 ## Agent 体系
 
-写作 skill 按需调用 7 个专业 Agent；当前工具未注册这些 Agent 时，按 skill 规则由当前对话直接完成。表中模型为 Claude Code 默认配置，其他编程 Agent 按各自适配设置运行：
+写作 skill 按需调用 7 个专业 Agent（OpenCode subagent）；未注册这些 Agent 时，按 skill 规则由当前对话直接完成：
 
-| Agent | 模型 | 职责 |
-|:------|:-----|:-----|
-| **story-architect** | Opus | 故事架构 · 题材定位、大纲结构、钩子/反转设计、情绪弧线 |
-| **character-designer** | Sonnet | 角色设计 · 角色档案、语言风格、动机链、对话创作 |
-| **narrative-writer** | Opus | 叙事写手 · 正文写作、去AI味、格式合规 |
-| **consistency-checker** | Haiku | 一致性检查 · 事实冲突扫描、伏笔追踪、S1-S4 分级报告 |
-| **story-researcher** | Sonnet | 资料研究 · CDP 搜索+正文提取、多源交叉验证、结构化参考文件输出 |
-| **story-explorer** | Haiku | 故事查询 · 角色/伏笔/设定/进度只读查询，日更上下文快速加载 |
-| **chapter-extractor** | Haiku | 章节提取与旧成果整理 · 章节事实、逐章情节点与跨章剧情线 |
+| Agent | 建议模型档位 | 职责 |
+|:------|:------------|:-----|
+| **story-architect** | 强推理模型 | 故事架构 · 题材定位、大纲结构、钩子/反转设计、情绪弧线 |
+| **character-designer** | 通用强模型 | 角色设计 · 角色档案、语言风格、动机链、对话创作 |
+| **narrative-writer** | 强推理模型 | 叙事写手 · 正文写作、去AI味、格式合规 |
+| **consistency-checker** | 快速模型 | 一致性检查 · 事实冲突扫描、伏笔追踪、S1-S4 分级报告 |
+| **story-researcher** | 通用强模型 | 资料研究 · CDP 搜索+正文提取、多源交叉验证、结构化参考文件输出 |
+| **story-explorer** | 快速模型 | 故事查询 · 角色/伏笔/设定/进度只读查询，日更上下文快速加载 |
+| **chapter-extractor** | 快速模型 | 章节提取与旧成果整理 · 章节事实、逐章情节点与跨章剧情线 |
 
 Agent 按任务读取 `references/` 中的角色设计、对话、反转等资料；未读取的文件不进入上下文。
 
 ## 自动化 Hooks
 
-`/story-setup` 为 Claude Code 部署统一 Node.js 18+ Hook 运行时（`run-story-hook.sh` + `story_hook_cli.js` + 与 Codex/OpenCode/ZCode/Antigravity 共享的 `story_hook_core.js`），覆盖 8 个自动化事件：
+`/story-setup` 为 OpenCode 部署统一 Node.js 18+ Hook 运行时（OpenCode 插件 `plugin.ts` 加载共享核 `story_hook_core.js`），覆盖 8 个自动化事件：
 
 | 事件 | 触发时机 | 功能 |
 |:-----|:---------|:-----|

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 
 const require = createRequire(import.meta.url)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const CORE_PATH = path.join(REPO_ROOT, "skills/story-setup/references/templates/hooks/story_hook_core.js")
+const CORE_PATH = path.join(REPO_ROOT, "skills/story-setup/references/opencode/story_hook_core.js")
 const CONTRACT_PATH = path.join(REPO_ROOT, "scripts/current-contract.json")
 const DETECTOR_PATH = path.join(REPO_ROOT, "skills/story-deslop/scripts/check-ai-patterns.js")
 const STORYCTL_PATH = path.join(REPO_ROOT, "skills/story-long-write/scripts/storyctl.js")

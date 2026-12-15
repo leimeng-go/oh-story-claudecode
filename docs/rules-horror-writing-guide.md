@@ -102,7 +102,7 @@ Oh Story 悬疑灵异题材卡给的每章顺序是：异常出现，试探规�
 
 ## 用本仓库的 skill 怎么做
 
-装好本仓库后，用 [story-long-write](../skills/story-long-write/SKILL.md) 规划第一个副本：Claude Code 里输入 `/story-long-write`，Codex 里输入 `$story-long-write`，告诉它你要写规则怪谈，请它先出副本大纲和状态表。大纲里列清背景、规则适用范围、线索来源、走得通的路线、人物选择、风险和实际结果，把亲眼所见、角色推断和实际执行分开记；章数随剧情需要定，每次试探的代价按情节轻重安排。
+装好本仓库后，用 [story-long-write](../skills/story-long-write/SKILL.md) 规划第一个副本：在 OpenCode 里输入 `/story-long-write`，告诉它你要写规则怪谈，请它先出副本大纲和状态表。大纲里列清背景、规则适用范围、线索来源、走得通的路线、人物选择、风险和实际结果，把亲眼所见、角色推断和实际执行分开记；章数随剧情需要定，每次试探的代价按情节轻重安排。
 
 ## 常见问题
 

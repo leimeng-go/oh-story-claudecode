@@ -1545,14 +1545,8 @@ function build(project, chapter, report, options = {}) {
     const deployedRel = `agent-references/genre-styles/${base}`;
     const skillRel = path.join('skills', 'story-setup', 'references', 'agent-references', 'genre-styles', base);
     return [
-      path.join(wsRoot, '.claude', skillRel),
-      path.join(wsRoot, '.agents', skillRel),
-      path.join(wsRoot, '.codex', skillRel),
-      path.join(wsRoot, '.zcode', skillRel),
+      path.join(wsRoot, '.opencode', skillRel),
       path.join(wsRoot, skillRel),
-      path.join(wsRoot, '.claude', deployedRel),
-      path.join(wsRoot, '.agents', deployedRel),
-      path.join(wsRoot, '.codex', deployedRel),
       path.join(wsRoot, '.opencode', deployedRel),
       path.join(wsRoot, deployedRel),
     ].some((p) => isFile(p));

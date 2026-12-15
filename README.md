@@ -40,7 +40,7 @@ Oh Story 覆盖长篇与短篇网文全流程：**扫榜选材 → 拆解爆款 
 
 - **用文件系统当记忆** — 设定、大纲、正文、追踪分目录保存，追踪数据统一记在 `追踪/_tracking-state.json` 里，自动生成状态卡、伏笔清单、角色状态与「作者真相 / 读者已知」双时间线；压缩上下文或换新会话后照样从文件接着写。
 - **7 个专职角色与读写守卫** — 大纲、正文、一致性检查、人设、考据、书稿检索、拆书抽取各司其职；长篇缺细纲或追踪状态异常时先拦下，上一章追踪未入账等软条件会写前提醒，写完自动扫半截断章、大纲词漏入正文与常见 AI 腔（各 skill 按需加载参考资料，详见[架构与目录说明](docs/architecture.md)、[知识库清单](docs/knowledge-base.md)）。
-- **适配 7 款编程 Agent** — Claude Code · Codex CLI · Google Antigravity · OpenCode · ZCode · OpenClaw · Reasonix；支持子代理与 hooks 的工具由 `/story-setup` 自动部署，其他能读项目文件的通用 Agent 环境也能按 skill 流程直接用。
+- **专为 OpenCode 2.x 打造** — 子代理、slash commands 与 hooks 由 `/story-setup` 自动部署到 `.opencode/`，直接复用 OpenCode 的模型。
 - **面向主流长短篇平台** — 长篇覆盖起点中文网、番茄小说、晋江文学城、七猫小说、刺猬猫；短篇覆盖知乎盐言故事、番茄短篇、七猫短篇、黑岩、点众。
 
 > **套路 = 确定性的情绪满足**
@@ -49,21 +49,11 @@ Oh Story 覆盖长篇与短篇网文全流程：**扫榜选材 → 拆解爆款 
 
 ## 安装
 
-```bash
-npx skills add zenstory-ai/oh-story-claudecode -y -g
-```
+将本仓库放到本地（克隆或下载均可），并在 OpenCode 中让其中的 `skills/` 可被发现。本项目只支持 **OpenCode 2.x**（npm 包 `@opencode/cli`；停在 1.x 的 `opencode-ai` 不支持）。
 
-`-g` 全局安装，所有目录可用；去掉 `-g` 只装到当前目录。**更新时重新执行同一条命令即可。**
+然后在写作项目根目录运行 `/story-setup`，部署 OpenCode 的 slash commands、子代理、hooks 与参考资料（保留已有配置），**随后新开会话**。
 
-也可以直接对编程 Agent 说一句话（支持导入 GitHub 仓库或 skill 的工具都适用，例如 WorkBuddy，见社区写的[开书实操](https://zhuanlan.zhihu.com/p/2087452622655592204)）：
-
-```
-安装这个 skill https://github.com/zenstory-ai/oh-story-claudecode
-```
-
-装好后，在写作项目根目录运行 `/story-setup`（Codex 用 `$story-setup`）部署当前工具支持的 hooks、子代理与参考资料，**随后新开会话**。也可在 [ClawHub](https://clawhub.ai/) 查找，发布范围见 [ClawHub 发布清单](.clawhub/publish.json)。
-
-> 各编程 Agent 的部署差异、已知限制与安装排查（Windows `ENOENT`、Antigravity `agy -p`、旧目录残留等）见 **[部署与安装排查](docs/hosts.md)**。版本记录见 [CHANGELOG.md](CHANGELOG.md) 和 [Releases](https://github.com/zenstory-ai/oh-story-claudecode/releases)，旧项目更新见[升级指南](skills/story-setup/UPGRADING.md)。
+> 版本记录见 [CHANGELOG.md](CHANGELOG.md) 和 [Releases](https://github.com/zenstory-ai/oh-story-claudecode/releases)，旧项目更新见[升级指南](skills/story-setup/UPGRADING.md)。
 
 ## 看看实际效果
 
@@ -179,7 +169,7 @@ npx skills add zenstory-ai/oh-story-claudecode -y -g
 
 ### 本地工作台与封面生成
 
-运行 `/story dashboard`（Codex 用 `$story dashboard`）打开本地网页工作台，浏览拆文库与书稿目录，支持搜索、Markdown 预览、编辑保存与浅色/深色主题。服务仅监听 `127.0.0.1`，书稿不上传。
+运行 `/story dashboard` 打开本地网页工作台，浏览拆文库与书稿目录，支持搜索、Markdown 预览、编辑保存与浅色/深色主题。服务仅监听 `127.0.0.1`，书稿不上传。
 
 | 工作台 | `/story-cover` 生成的封面 |
 |---|---|
@@ -261,8 +251,8 @@ flowchart LR
 
 | Skill | 触发 | 说明 |
 |:------|:-----|:-----|
-| `story-setup` | `/story-setup` `$story-setup` `/准备写书` | 环境部署 · 适配 Claude/Antigravity/OpenCode/Codex/ZCode/OpenClaw/Reasonix 与通用环境（保留已有配置） |
-| `story` | `/story` `$story` `/story dashboard` | 工具箱入口 · 按一句话需求转交对应 skill、记录写作习惯、打开本地工作台 |
+| `story-setup` | `/story-setup` `/准备写书` | OpenCode 环境部署（保留已有配置） |
+| `story` | `/story` `/story dashboard` | 工具箱入口 · 按一句话需求转交对应 skill、记录写作习惯、打开本地工作台 |
 | `story-long-write` | `/story-long-write` `/写长篇` | 长篇写作 · 大纲搭建、人物设定、正文写作、作者习惯管理 |
 | `story-short-write` | `/story-short-write` `/写短篇` | 短篇写作 · 情绪设计、反转构思、精修出稿、作者习惯管理 |
 | `story-deslop` | `/story-deslop` `/去AI味` | 去AI味 · 扫描高频 AI 句式并结合语境改稿 |
@@ -278,7 +268,7 @@ flowchart LR
 | `story-import` | `/story-import` `/导入小说` | 逆向导入 · 把已有书稿整理为可续写的标准目录 |
 | `story-review` | `/story-review` `/审查` | 多视角审稿 · full / lean / solo 三档模式 + 番茄/起点/知乎评分标准 |
 | `story-publish` | `/story-publish` | 发布准备 · 根据设定和大纲整理书名、简介与标签（当前适配番茄） |
-| `story-cover` | `/story-cover` `/封面` | 封面生成 · 输出封面提示词或调用 GPT-Image-2 出图（Codex 内置额度 / API） |
+| `story-cover` | `/story-cover` `/封面` | 封面生成 · 调用 GPT-Image 系列 API 出图，或仅输出封面提示词（需配置 GPT_IMAGE_API_KEY / OPENAI_API_KEY） |
 | `browser-cdp` | `/browser-cdp` | 浏览器操控 · 复用本机浏览器登录态抓取榜单数据 |
 
 > 本地检查区分硬底线与文风提示：退化截断、未闭合注释与机械标点硬伤直接阻断，`story-deslop` 的句式规则标为需复核（`review_required`，长篇可改写或附理由 `--ack` 放行）与建议项（`advisory`），按实际读感取舍；朱雀等外部检测工具仅作自测参考。
@@ -306,13 +296,9 @@ flowchart LR
 
 `/story-deslop` 先用本地脚本清掉高频 AI 句式、破折号泛滥和复读截断，再由 Agent 顺着上下文把总结腔与空泛套话改回具体对话、判断和现场反应。目标是让读者读着自然不出戏，朱雀等外部检测工具仅作自测参考；具体改法见[去 AI 味文档](docs/how-to-remove-ai-flavor-from-web-fiction.md)与[改稿指南](https://zenstory.ai/zh/oh-story/revise-ai-prose)。
 
-### Windows 上安装报 `ENOENT ... mkdir`，但最后显示 Done，算装好吗？
+### 升级版本后要做什么？
 
-说明部分 skill 没装全。直接重跑同一条安装命令即可自动补齐；若参考资料目录仍有缺漏，运行 `/story-setup` 时会明确报错提醒。Windows 上的 Codex 用户还需在 Git 中开启 `core.symlinks=true`。
-
-### 升级版本或换了编程 Agent 后要做什么？
-
-先重跑安装命令并新开会话。如果新版本改动了项目内的子代理、hooks 或参考资料包，或者你换了另一款编程 Agent，在写作项目根目录补跑一次 `/story-setup` 再新开会话即可；各版本要求见[升级指南](skills/story-setup/UPGRADING.md)。
+更新本地仓库并新开会话。如果新版本改动了项目内的子代理、hooks 或参考资料包，在写作项目根目录补跑一次 `/story-setup` 再新开会话即可；各版本要求见[升级指南](skills/story-setup/UPGRADING.md)。
 
 ## 致谢
 

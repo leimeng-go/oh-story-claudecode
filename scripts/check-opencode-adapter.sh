@@ -636,17 +636,9 @@ for p in sorted(Path('skills/story-setup/references/opencode/commands').glob('*.
     # 这个回退行为官方文档没有写（opencode.ai/docs/commands 只描述占位符），
     # 实测 1.14.32 会追加成一行裸文本。显式写占位符才与 ZCode 一致，也不依赖未文档化行为。
     assert '$ARGUMENTS' in text, f'{p}: command template must place $ARGUMENTS explicitly'
-
-# 两个有 command 面的适配层保持一致，任一侧漏写都拦下来
-zcode_dir = Path('skills/story-setup/references/zcode/commands')
-if zcode_dir.is_dir():
-    zcode_names = {p.stem for p in zcode_dir.glob('*.md')}
-    assert zcode_names == command_names, f'opencode/zcode command sets differ: only_zcode={zcode_names-command_names}, only_opencode={command_names-zcode_names}'
-    for p in sorted(zcode_dir.glob('*.md')):
-        assert '$ARGUMENTS' in p.read_text(), f'{p}: command template must place $ARGUMENTS explicitly'
 PY
 
-echo "  OK slash command templates (含 \$ARGUMENTS 占位符与 ZCode 对齐)"
+echo "  OK slash command templates (含 \$ARGUMENTS 占位符)"
 
 # This job has no opencode CLI (the real load is asserted by test-opencode-cli-e2e.sh), so this is a
 # structural proxy: the deploy manifest must place the core under .opencode/plugins/lib/, never flat

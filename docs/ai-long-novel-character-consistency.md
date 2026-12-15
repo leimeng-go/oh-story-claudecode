@@ -54,11 +54,11 @@ English version: [Keep an AI-written novel consistent over 100+ chapters](keep-a
 
 - 追踪文件减少的是「忘事」和「提前知道」这两类硬伤；它不能替作者拿定剧情走向，也不保证零差错。
 - 这套记录的前提是开书阶段把设定和细纲写实。缺细纲时写作会停下确认；v0.7.7 起细纲里没写字数目标也会停下，不再按默认 3000 字硬写。
-- 以上机制运行在你已经在用的编程 Agent 里（Claude Code、Codex CLI、OpenCode、Antigravity、OpenClaw、ZCode、Reasonix），使用托管模型时，写作流程不需要额外的本地 GPU 或模型部署。
+- 以上机制运行在 OpenCode 2.x 里，使用托管模型时，写作流程不需要额外的本地 GPU 或模型部署。
 
 ## 相关
 
-- 安装：`npx skills add zenstory-ai/oh-story-claudecode -y -g`，然后在 Agent 里运行 `/story-setup`。
+- 安装：把本仓库克隆或下载到本地、让 OpenCode 能发现其中的 `skills/`，然后在写作项目根运行 `/story-setup`。
 - 站点指南（含三章示例）：https://zenstory.ai/zh/oh-story/long-novel-continuity
 - 细纲模板（每章要改变什么、哪些信息先不给）：https://zenstory.ai/zh/oh-story/chapter-outline-template
 - 追踪实现：`skills/story-long-write/references/tracking-protocol.md`

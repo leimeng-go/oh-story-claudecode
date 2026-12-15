@@ -26,14 +26,7 @@ body:
     attributes:
       label: Runtime
       options:
-        - Claude Code
-        - Codex
         - OpenCode
-        - ZCode
-        - OpenClaw
-        - Reasonix
-        - Google Antigravity
-        - 通用 Agent / Web AI
         - 其他
     validations:
       required: true
